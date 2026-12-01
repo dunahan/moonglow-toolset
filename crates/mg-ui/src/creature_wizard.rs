@@ -1026,10 +1026,14 @@ fn page(
                     ))
                 },
             );
-            egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
-                mg_uikit::list_rows(ui);
-                crate::blueprint_wizard::category_tree(ui, &nodes, game, &mut w.category);
-            });
+            crate::blueprint_wizard::category_picker(
+                ui,
+                egui::Id::unique("creature-wizard-category-list"),
+                egui::ScrollArea::vertical().auto_shrink([false, true]),
+                &nodes,
+                &|n| n.name.text(game),
+                &mut w.category,
+            );
         }
         7 => {
             ui.label(

@@ -339,28 +339,265 @@ fn category_name(nodes: &[PaletteNode], id: u8, game: &GameData) -> Option<Strin
     })
 }
 
-pub(crate) fn category_tree(
+/// A row of the palette category tree as it is shown: its place among
+/// its siblings at each level (its path), its name, and what it is: a
+/// category to choose (a leaf) or a branch.
+#[derive(Clone, Debug, PartialEq)]
+struct CategoryRow {
+    name: String,
+    path: Vec<u16>,
+    leaf: Option<u8>,
+    branch: bool,
+}
+
+/// The branches opened out, by their paths.
+type Open = std::collections::HashSet<Vec<u16>>;
+
+/// The rows the tree shows with the branches in `open` opened out: what
+/// the keys go over.
+fn category_rows(
+    nodes: &[PaletteNode],
+    name_of: &dyn Fn(&PaletteNode) -> String,
+    open: &Open,
+) -> Vec<CategoryRow> {
+    fn go(
+        nodes: &[PaletteNode],
+        name_of: &dyn Fn(&PaletteNode) -> String,
+        open: &Open,
+        path: &mut Vec<u16>,
+        out: &mut Vec<CategoryRow>,
+    ) {
+        for (i, n) in nodes.iter().enumerate() {
+            path.push(i as u16);
+            let leaf = n.id.filter(|_| n.children.is_empty());
+            out.push(CategoryRow {
+                name: name_of(n),
+                path: path.clone(),
+                leaf,
+                branch: leaf.is_none(),
+            });
+            if leaf.is_none() && open.contains(path.as_slice()) {
+                go(&n.children, name_of, open, path, out);
+            }
+            path.pop();
+        }
+    }
+    let mut out = Vec::new();
+    go(nodes, name_of, open, &mut Vec::new(), &mut out);
+    out
+}
+
+/// What Left and Right do on a row of the tree.
+#[derive(Debug, PartialEq)]
+enum Sideways {
+    Open(Vec<u16>),
+    Close(Vec<u16>),
+    To(usize),
+    Nothing,
+}
+
+/// Right opens a branch, and on one open goes to its first row; Left
+/// closes a branch that is open, and else goes to the branch the row is
+/// in (as the keys of Windows' trees, and the Outliner's, have it).
+fn sideways(rows: &[CategoryRow], at: usize, open: &Open, right: bool) -> Sideways {
+    let Some(row) = rows.get(at) else { return Sideways::Nothing };
+    if right {
+        if !row.branch {
+            return Sideways::Nothing;
+        }
+        if !open.contains(&row.path) {
+            return Sideways::Open(row.path.clone());
+        }
+        return match rows.get(at + 1) {
+            Some(next)
+                if next.path.len() == row.path.len() + 1 && next.path.starts_with(&row.path) =>
+            {
+                Sideways::To(at + 1)
+            }
+            _ => Sideways::Nothing,
+        };
+    }
+    if row.branch && open.contains(&row.path) {
+        return Sideways::Close(row.path.clone());
+    }
+    let parent = &row.path[..row.path.len().saturating_sub(1)];
+    if parent.is_empty() {
+        return Sideways::Nothing;
+    }
+    rows[..at].iter().rposition(|r| r.path == parent).map_or(Sideways::Nothing, Sideways::To)
+}
+
+/// The tree as it first shows: the branches over the category chosen
+/// open, and the keys on it.
+fn first_category_state(nodes: &[PaletteNode], chosen: Option<u8>) -> (Open, Option<Vec<u16>>) {
+    fn find(nodes: &[PaletteNode], id: u8, path: &mut Vec<u16>) -> bool {
+        for (i, n) in nodes.iter().enumerate() {
+            path.push(i as u16);
+            if (n.children.is_empty() && n.id == Some(id)) || find(&n.children, id, path) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+    let mut path = Vec::new();
+    match chosen.filter(|&id| find(nodes, id, &mut path)) {
+        Some(_) => ((1..path.len()).map(|n| path[..n].to_vec()).collect(), Some(path)),
+        None => (Open::new(), None),
+    }
+}
+
+/// What the tree's rows share as they are drawn.
+struct CategoryDraw<'a> {
+    open: &'a Open,
+    cursor: &'a mut Option<Vec<u16>>,
+    chosen: &'a mut Option<u8>,
+    keys: &'a mut crate::list_keys::ListKeys,
+    /// The row the keys are on is scrolled into sight.
+    scroll: bool,
+    /// A branch whose header was clicked.
+    toggled: Option<Vec<u16>>,
+}
+
+fn draw_categories(
     ui: &mut Ui,
     nodes: &[PaletteNode],
-    game: &GameData,
-    chosen: &mut Option<u8>,
+    name_of: &dyn Fn(&PaletteNode) -> String,
+    path: &mut Vec<u16>,
+    d: &mut CategoryDraw<'_>,
 ) {
-    for n in nodes {
-        let name = n.name.text(game);
-        match n.id {
-            Some(id) if n.children.is_empty() => {
-                if ui.selectable_label(*chosen == Some(id), name).clicked() {
-                    *chosen = Some(id);
+    for (i, n) in nodes.iter().enumerate() {
+        path.push(i as u16);
+        let name = name_of(n);
+        let here = d.cursor.as_deref() == Some(path.as_slice());
+        match n.id.filter(|_| n.children.is_empty()) {
+            Some(id) => {
+                let r = ui.selectable_label(*d.chosen == Some(id), name);
+                d.keys.row(ui, &r, here);
+                if here && d.scroll {
+                    r.scroll_to_me(None);
+                }
+                if r.clicked() {
+                    *d.chosen = Some(id);
+                    *d.cursor = Some(path.clone());
                 }
             }
-            _ => {
-                egui::CollapsingHeader::new(&name)
+            None => {
+                // (Open as the picker has it, and the picker toggles it
+                // when the header is clicked: egui does not then.)
+                let was = d.open.contains(path.as_slice());
+                let out = egui::CollapsingHeader::new(&name)
                     .icon(mg_uikit::collapsing_icon)
-                    .id_salt(("wizard-category", &name))
-                    .show(ui, |ui| category_tree(ui, &n.children, game, chosen));
+                    .id_salt(("wizard-category", path.clone()))
+                    .open(Some(was))
+                    .show(ui, |ui| draw_categories(ui, &n.children, name_of, path, d));
+                let header = out.header_response;
+                d.keys.row(ui, &header, here);
+                if here {
+                    ui.painter().rect_stroke(
+                        header.rect,
+                        2.0,
+                        ui.visuals().selection.stroke,
+                        egui::StrokeKind::Inside,
+                    );
+                    if d.scroll {
+                        header.scroll_to_me(None);
+                    }
+                }
+                if header.clicked() {
+                    d.toggled = Some(path.clone());
+                    *d.cursor = Some(path.clone());
+                }
+            }
+        }
+        path.pop();
+    }
+}
+
+/// The palette category tree of the wizards' Assign Palette Category
+/// page (the names are `name_of`'s), in `scroll`, as a list to the keyboard (`id` names it): Up and
+/// Down, Page Up and Page Down, Home and End go over the rows shown,
+/// letters typed go to the row that begins with them, Right opens a
+/// branch and Left closes it (or goes up to it); a category the keys
+/// reach is chosen. The list takes the keyboard as the page shows (it
+/// has no field to type in), as a click on a row gives it.
+pub(crate) fn category_picker(
+    ui: &mut Ui,
+    id: egui::Id,
+    scroll: egui::ScrollArea,
+    nodes: &[PaletteNode],
+    name_of: &dyn Fn(&PaletteNode) -> String,
+    chosen: &mut Option<u8>,
+) {
+    let state_id = id.with("state");
+    let (mut open, mut cursor): (Open, Option<Vec<u16>>) =
+        ui.data(|d| d.get_temp(state_id)).unwrap_or_else(|| first_category_state(nodes, *chosen));
+    let rows = category_rows(nodes, name_of, &open);
+    let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+    let at = (cursor.as_ref().and_then(|c| rows.iter().position(|r| &r.path == c)))
+        .or_else(|| chosen.and_then(|c| rows.iter().position(|r| r.leaf == Some(c))));
+    let mut keys =
+        crate::list_keys::ListKeys::begin(ui, id, "Palette categories", &names, at, None)
+            .autofocus(ui);
+    let mut to = keys.to();
+    if to.is_none()
+        && let Some(from) = at
+        && ui.memory(|m| m.has_focus(id))
+    {
+        for (key, right) in [(egui::Key::ArrowLeft, false), (egui::Key::ArrowRight, true)] {
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
+                match sideways(&rows, from, &open, right) {
+                    Sideways::Open(p) => {
+                        open.insert(p);
+                    }
+                    Sideways::Close(p) => {
+                        open.remove(&p);
+                    }
+                    Sideways::To(row) => to = Some(row),
+                    Sideways::Nothing => {}
+                }
             }
         }
     }
+    let moved = to.is_some();
+    if let Some(row) = to.and_then(|i| rows.get(i)) {
+        cursor = Some(row.path.clone());
+        if let Some(leaf) = row.leaf {
+            *chosen = Some(leaf);
+        }
+    }
+    let mut draw = CategoryDraw {
+        open: &open,
+        cursor: &mut cursor,
+        chosen,
+        keys: &mut keys,
+        scroll: moved,
+        toggled: None,
+    };
+    let out = scroll.show(ui, |ui| {
+        mg_uikit::list_rows(ui);
+        draw_categories(ui, nodes, name_of, &mut Vec::new(), &mut draw);
+    });
+    let toggled = draw.toggled.take();
+    keys.end(ui, out.inner_rect);
+    // (Left and Right are the list's while it has the keyboard, as Up and
+    // Down are: not egui's to move the focus with.)
+    if ui.memory(|m| m.has_focus(id)) {
+        let filter = egui::EventFilter {
+            horizontal_arrows: true,
+            vertical_arrows: true,
+            tab: false,
+            escape: false,
+        };
+        ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
+    }
+    if let Some(p) = toggled {
+        if !open.remove(&p) {
+            open.insert(p);
+        }
+        ui.ctx().request_repaint();
+    }
+    ui.data_mut(|d| d.insert_temp(state_id, (open, cursor)));
 }
 
 /// The base items the Item Wizard offers, by name.
@@ -655,10 +892,14 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui) {
                         std::sync::Arc::new(categories(game, module, w.kind))
                     });
                 let before = w.category;
-                egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                    mg_uikit::list_rows(ui);
-                    category_tree(ui, &nodes, game, &mut w.category);
-                });
+                category_picker(
+                    ui,
+                    egui::Id::unique(("blueprint-wizard-category-list", w.kind.label())),
+                    egui::ScrollArea::vertical().max_height(300.0),
+                    &nodes,
+                    &|n| n.name.text(game),
+                    &mut w.category,
+                );
                 // The suggested name follows the category.
                 if w.category != before
                     && !w.named
@@ -778,6 +1019,131 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn node(name: &str, id: Option<u8>, children: Vec<PaletteNode>) -> PaletteNode {
+        PaletteNode {
+            name: mg_module::palette::PaletteName::Text(name.as_bytes().to_vec()),
+            id,
+            children,
+            blueprints: Vec::new(),
+        }
+    }
+
+    /// Alpha (Apple 1, Apricot 2), Beta (Banana 3), Zeta 9.
+    fn category_nodes() -> Vec<PaletteNode> {
+        vec![
+            node(
+                "Alpha",
+                None,
+                vec![node("Apple", Some(1), vec![]), node("Apricot", Some(2), vec![])],
+            ),
+            node("Beta", None, vec![node("Banana", Some(3), vec![])]),
+            node("Zeta", Some(9), vec![]),
+        ]
+    }
+
+    fn words(n: &PaletteNode) -> String {
+        match &n.name {
+            mg_module::palette::PaletteName::Text(b) => String::from_utf8_lossy(b).into_owned(),
+            mg_module::palette::PaletteName::StrRef(_) => String::new(),
+        }
+    }
+
+    #[test]
+    fn the_category_rows_follow_what_is_open() {
+        let nodes = category_nodes();
+        let names = |open: &Open| -> Vec<String> {
+            category_rows(&nodes, &words, open).into_iter().map(|r| r.name).collect()
+        };
+        assert_eq!(names(&Open::new()), ["Alpha", "Beta", "Zeta"]);
+        let alpha: Open = [vec![0]].into_iter().collect();
+        assert_eq!(names(&alpha), ["Alpha", "Apple", "Apricot", "Beta", "Zeta"]);
+        // (A branch inside a closed one is not shown, open or not.)
+        let inside: Open = [vec![1]].into_iter().collect();
+        assert_eq!(names(&inside), ["Alpha", "Beta", "Banana", "Zeta"]);
+    }
+
+    #[test]
+    fn left_and_right_open_close_and_go_up_and_down_the_tree() {
+        let nodes = category_nodes();
+        let mut open = Open::new();
+        let rows = category_rows(&nodes, &words, &open);
+        assert_eq!(sideways(&rows, 0, &open, true), Sideways::Open(vec![0]));
+        assert_eq!(sideways(&rows, 0, &open, false), Sideways::Nothing);
+        assert_eq!(sideways(&rows, 2, &open, true), Sideways::Nothing, "Zeta is no branch");
+        assert_eq!(sideways(&rows, 2, &open, false), Sideways::Nothing, "Zeta is at the top");
+        open.insert(vec![0]);
+        let rows = category_rows(&nodes, &words, &open);
+        assert_eq!(sideways(&rows, 0, &open, true), Sideways::To(1), "into its first row");
+        assert_eq!(sideways(&rows, 0, &open, false), Sideways::Close(vec![0]));
+        assert_eq!(sideways(&rows, 2, &open, false), Sideways::To(0), "Apricot up to Alpha");
+        assert_eq!(sideways(&rows, 2, &open, true), Sideways::Nothing);
+    }
+
+    #[test]
+    fn the_tree_first_shows_the_category_chosen() {
+        let nodes = category_nodes();
+        assert_eq!(first_category_state(&nodes, None), (Open::new(), None));
+        assert_eq!(first_category_state(&nodes, Some(77)), (Open::new(), None), "none such");
+        let (open, at) = first_category_state(&nodes, Some(3));
+        assert_eq!(at, Some(vec![1, 0]));
+        assert_eq!(open, [vec![1]].into_iter().collect::<Open>());
+        assert_eq!(first_category_state(&nodes, Some(9)), (Open::new(), Some(vec![2])));
+    }
+
+    /// The picker as a person uses it: the list has the keyboard as it
+    /// shows, the arrows go over its rows (a branch has the keys too,
+    /// where nothing is chosen), Right and Left open and close, a
+    /// category the keys reach is chosen, and letters typed go to a row.
+    #[test]
+    fn the_category_picker_is_driven_by_the_keyboard() {
+        use egui::Key;
+        let nodes = category_nodes();
+        let chosen = std::cell::Cell::new(None::<u8>);
+        let mut h =
+            egui_kittest::Harness::builder().with_size(egui::vec2(300.0, 300.0)).build_ui(|ui| {
+                let mut now = chosen.get();
+                category_picker(
+                    ui,
+                    egui::Id::unique("test-category-picker"),
+                    egui::ScrollArea::vertical(),
+                    &nodes,
+                    &words,
+                    &mut now,
+                );
+                chosen.set(now);
+            });
+        h.run_steps(4);
+        let press = |h: &mut egui_kittest::Harness<'_>, key| {
+            h.key_press(key);
+            h.run_steps(3);
+        };
+        press(&mut h, Key::ArrowDown);
+        assert_eq!(chosen.get(), None, "on Alpha, a branch: nothing is chosen by it");
+        press(&mut h, Key::ArrowRight);
+        press(&mut h, Key::ArrowDown);
+        assert_eq!(chosen.get(), Some(1), "Apple");
+        press(&mut h, Key::ArrowDown);
+        assert_eq!(chosen.get(), Some(2), "Apricot");
+        press(&mut h, Key::ArrowLeft);
+        assert_eq!(chosen.get(), Some(2), "up to Alpha: the category stays");
+        press(&mut h, Key::ArrowLeft);
+        press(&mut h, Key::ArrowDown);
+        press(&mut h, Key::ArrowRight);
+        press(&mut h, Key::ArrowRight);
+        assert_eq!(chosen.get(), Some(3), "Alpha closed, down to Beta, open, into Banana");
+        press(&mut h, Key::End);
+        assert_eq!(chosen.get(), Some(9), "Zeta, the last row");
+        press(&mut h, Key::Home);
+        press(&mut h, Key::ArrowDown);
+        press(&mut h, Key::ArrowDown);
+        press(&mut h, Key::ArrowDown);
+        assert_eq!(chosen.get(), Some(9), "Alpha, Beta, Zeta (both closed)");
+        press(&mut h, Key::Home);
+        h.event(egui::Event::Text("z".into()));
+        h.run_steps(3);
+        assert_eq!(chosen.get(), Some(9), "typing z goes to Zeta");
+    }
 
     /// Opened from the menu or a palette: each wizard's Launch Properties
     /// box checked with Open a new blueprint's Properties on; off,
