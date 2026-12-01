@@ -216,7 +216,9 @@ fn name_page(ui: &mut Ui, w: &mut AreaWizard, ws: Option<&crate::Workspace>, roo
                     w.selected == Some(i),
                     (t.name.as_str(), egui::Atom::grow()),
                 )
-                .min_size(egui::vec2(ui.available_width(), 0.0));
+                .min_size(egui::vec2(ui.available_width(), 0.0))
+                // (Not a Tab stop of its own: the list is.)
+                .sense(egui::Sense::CLICK);
                 let mut label = ui.add(row);
                 if w.hidden.contains(&t.resref) {
                     label = label.on_hover_text(format!(
@@ -439,4 +441,60 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui) {
         }
     }
     crate::module_folder::ui(app, &ctx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Key, Modifiers};
+    use egui_kittest::kittest::Queryable;
+
+    fn tilesets(n: usize) -> Vec<mg_module::new::TilesetChoice> {
+        (0..n)
+            .map(|i| mg_module::new::TilesetChoice {
+                resref: mg_core::ResRef::from_str(&format!("tile{i:02}")).unwrap(),
+                name: format!("Tileset {i:02}"),
+            })
+            .collect()
+    }
+
+    /// The tileset list is one Tab stop: Tab from the name's field goes
+    /// to the list (not to its rows one by one, however many), Shift+Tab
+    /// back to the field; the list then has the arrows, and a click on a
+    /// row still chooses it and gives the list the keyboard.
+    #[test]
+    fn tab_goes_from_the_name_to_the_tileset_list() {
+        let list = egui::Id::unique("area-wizard-tilesets");
+        let mut h =
+            egui_kittest::Harness::builder().with_size(egui::vec2(500.0, 700.0)).build_ui_state(
+                |ui, w: &mut AreaWizard| {
+                    mg_uikit::apply(ui.ctx(), mg_uikit::Theme::Dark);
+                    name_page(ui, w, None, 500.0);
+                },
+                AreaWizard::new(tilesets(40), 0),
+            );
+        h.run_steps(5);
+        let focused = |h: &egui_kittest::Harness<'_, AreaWizard>| h.ctx.memory(|m| m.focused());
+        let name = focused(&h).expect("the name's field has the keyboard as the page opens");
+        assert_ne!(name, list);
+
+        h.key_press(Key::Tab);
+        h.run_steps(3);
+        assert_eq!(focused(&h), Some(list), "one Tab from the name: the list");
+        assert_eq!(h.state().selected, Some(0));
+
+        h.key_press(Key::ArrowDown);
+        h.run_steps(3);
+        assert_eq!(h.state().selected, Some(1), "the arrows are the list's");
+        assert_eq!(focused(&h), Some(list));
+
+        h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+        h.run_steps(3);
+        assert_eq!(focused(&h), Some(name), "Shift+Tab: back to the name");
+
+        h.get_by_label("Tileset 05").click();
+        h.run_steps(3);
+        assert_eq!(h.state().selected, Some(5), "a click on a row chooses it");
+        assert_eq!(focused(&h), Some(list), "and gives the list the keyboard");
+    }
 }

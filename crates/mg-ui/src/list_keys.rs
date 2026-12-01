@@ -7,8 +7,10 @@
 //! factions, the Blueprint Wizard's item types, the Store Wizard's stores)
 //! share it.
 //!
-//! The list is one widget to the keyboard (one Tab stop, named `id`), and
-//! the keys are its own only while it has the focus: a click on a row
+//! The list is one widget to the keyboard (one Tab stop, named `id`: Tab
+//! from a field before it goes to the list, not to its rows one by one,
+//! which are made with [`list_row`]), and the keys are its own only while
+//! it has the focus: a click on a row
 //! gives it, as does [`ListKeys::autofocus`] where the page has no text
 //! field, so typing in a field never moves the list. From a field beside
 //! it ([`ListKeys::begin`]'s `from`), the keys that move up and down
@@ -31,6 +33,19 @@ fn focused_list() -> Id {
 pub(crate) fn has_keyboard(ctx: &egui::Context) -> bool {
     let list: Option<Id> = ctx.data(|d| d.get_temp(focused_list()));
     list.is_some() && ctx.memory(|m| m.focused()) == list
+}
+
+/// A row of a list, selectable as `ui.selectable_label` has it but not a
+/// Tab stop of its own: the list is the one, so that Tab from a field
+/// before it goes to the list, whatever the rows' number (egui makes a
+/// button a stop where it is made with [`Sense::click`], one by one; the
+/// mouse and the list's keys do all a row could be given the focus for).
+pub(crate) fn list_row<'a>(
+    ui: &mut Ui,
+    selected: bool,
+    atoms: impl egui::IntoAtoms<'a>,
+) -> Response {
+    ui.add(egui::Button::selectable(selected, atoms).sense(Sense::CLICK))
 }
 
 /// A key's step in a list.

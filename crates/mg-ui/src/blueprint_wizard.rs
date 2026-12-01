@@ -472,7 +472,7 @@ fn draw_categories(
         let here = d.cursor.as_deref() == Some(path.as_slice());
         match n.id.filter(|_| n.children.is_empty()) {
             Some(id) => {
-                let r = ui.selectable_label(*d.chosen == Some(id), name);
+                let r = crate::list_keys::list_row(ui, *d.chosen == Some(id), name);
                 d.keys.row(ui, &r, here);
                 if here && d.scroll {
                     r.scroll_to_me(None);
@@ -752,7 +752,7 @@ pub(crate) fn ui(app: &mut Moonglow, ui: &mut Ui) {
                 let out = egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                     mg_uikit::list_rows(ui);
                     for &(row, ref name) in types.iter() {
-                        let r = ui.selectable_label(w.base_item == Some(row), name);
+                        let r = crate::list_keys::list_row(ui, w.base_item == Some(row), name);
                         keys.row(ui, &r, w.base_item == Some(row));
                         if r.clicked() {
                             w.base_item = Some(row);
