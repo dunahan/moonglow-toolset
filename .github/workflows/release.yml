@@ -11,6 +11,17 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      mac_arch:
+        description: "macOS build: one architecture builds in half the time (a tag always builds both)"
+        type: choice
+        options: [universal, arm64, x86_64]
+        default: arm64
+      mac_runner:
+        description: "macOS runner (default: the repository variable MACOS_RUNNER, else macos-latest)"
+        type: choice
+        options: [default, macos-latest, macos-15, macos-15-intel, macos-26-intel]
+        default: default
 
 # One release build per ref at a time.
 concurrency:
@@ -73,7 +84,30 @@ jobs:
 
   macos:
     name: macOS disk image
-    runs-on: macos-latest
+    # A run by hand names the runner; a tag, or a run that leaves it at
+    # "default", takes the repository variable MACOS_RUNNER, else
+    # macos-latest. The arm64 pool of macos-latest is at times short of
+    # capacity, and a job then waits for a runner it does not get.
+    runs-on: ${{ (inputs.mac_runner != 'default' && inputs.mac_runner) || vars.MACOS_RUNNER || 'macos-latest' }}
+    # A cold build of both architectures is slow here (the `dist` profile
+    # is a thin LTO with one codegen unit, built once for each): a limit
+    # of its own, so that a stuck build ends and says so, in place of
+    # running to the platform's six hours.
+    timeout-minutes: 150
+    env:
+      # What build-app.sh builds: a tag, or a run by hand asking for it,
+      # both architectures in one binary (universal); a run by hand
+      # otherwise one, which halves the build (Apple silicon by default).
+      MAC_TARGETS: >-
+        ${{ (startsWith(github.ref, 'refs/tags/') || inputs.mac_arch == 'universal')
+        && 'aarch64-apple-darwin x86_64-apple-darwin'
+        || (inputs.mac_arch == 'x86_64' && 'x86_64-apple-darwin' || 'aarch64-apple-darwin') }}
+      # A run by hand is a test of the build, not a release: without the
+      # link-time optimization and with 16 codegen units the `dist`
+      # profile builds several times faster (the binary is larger and a
+      # little slower). A tag builds as Cargo.toml has it.
+      CARGO_PROFILE_DIST_LTO: ${{ startsWith(github.ref, 'refs/tags/') && 'thin' || 'off' }}
+      CARGO_PROFILE_DIST_CODEGEN_UNITS: ${{ startsWith(github.ref, 'refs/tags/') && '1' || '16' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -81,9 +115,13 @@ jobs:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/develop' }}
+          # Also by a run by hand: on a repository whose default branch
+          # is not develop (a fork) the build would start cold every time.
+          save-if: ${{ github.ref == 'refs/heads/develop' || github.event_name == 'workflow_dispatch' }}
       - name: Build
-        run: packaging/macos/build-app.sh
+        # (Run by sh: a file edited on GitHub's website keeps its mode, one
+        # uploaded there may lose it.)
+        run: sh packaging/macos/build-app.sh
       - uses: actions/upload-artifact@v4
         with:
           name: macos

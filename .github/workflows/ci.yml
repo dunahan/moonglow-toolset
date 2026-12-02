@@ -45,10 +45,16 @@ jobs:
     needs: tested
     if: needs.tested.outputs.already != 'true'
     name: Lint (${{ matrix.os }})
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # The macOS runner is the repository variable MACOS_RUNNER (Settings,
+        # Secrets and variables, Actions, Variables) when it is set: the
+        # arm64 pool of macos-latest is at times short of capacity and a
+        # job waits for a runner it does not get; macos-15 (another arm64
+        # image) or macos-15-intel then run it.
+        os: [ubuntu-latest, windows-latest, "${{ vars.MACOS_RUNNER || 'macos-latest' }}"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -57,7 +63,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/develop' }}
+          save-if: ${{ github.ref == 'refs/heads/develop' || github.ref_name == github.event.repository.default_branch }}
       - name: Linux libraries
         if: runner.os == 'Linux'
         # ALSA for sound playback (rodio).
@@ -90,10 +96,18 @@ jobs:
     needs: tested
     if: needs.tested.outputs.already != 'true'
     name: Test (${{ matrix.os }})
+    # A cold build on macOS is slow; a test that hangs ends here, with a
+    # log, in place of at the platform's six hours.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # The macOS runner is the repository variable MACOS_RUNNER (Settings,
+        # Secrets and variables, Actions, Variables) when it is set: the
+        # arm64 pool of macos-latest is at times short of capacity and a
+        # job waits for a runner it does not get; macos-15 (another arm64
+        # image) or macos-15-intel then run it.
+        os: [ubuntu-latest, windows-latest, "${{ vars.MACOS_RUNNER || 'macos-latest' }}"]
     runs-on: ${{ matrix.os }}
     env:
       # The tests are built without debug information (Cargo.toml's
@@ -114,12 +128,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        # Saved by develop alone: other branches start from develop's (a
-        # branch may read its default branch's caches). GitHub keeps 10 GB
+        # Saved by develop alone (and by a repository's default branch, a
+        # fork's): other branches start from it (a branch may read its
+        # default branch's caches). GitHub keeps 10 GB
         # per repository, and a branch's pushes (each change to a manifest
         # is a new key) evicted develop's, whose next runs started cold.
         with:
-          save-if: ${{ github.ref == 'refs/heads/develop' }}
+          save-if: ${{ github.ref == 'refs/heads/develop' || github.ref_name == github.event.repository.default_branch }}
       - name: Linux libraries
         if: runner.os == 'Linux'
         # ALSA for sound playback (rodio).
