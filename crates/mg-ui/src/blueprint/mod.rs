@@ -2220,9 +2220,10 @@ impl Form<'_> {
         }
     }
 
-    /// A PLT colour (0–175) picked from a palette's swatches (Aurora's
-    /// colour chooser; `palette` as `pal_cloth01`); the game is given, as
-    /// the pages that show one have lent it out.
+    /// A PLT colour picked from a palette's swatches (Aurora's colour
+    /// chooser; `palette` as `pal_cloth01`), one the list lacks (past the
+    /// palette's last row) shown as its number and kept; the game is
+    /// given, as the pages that show one have lent it out.
     pub(crate) fn palette_color(
         &mut self,
         ui: &mut Ui,
@@ -2232,15 +2233,16 @@ impl Form<'_> {
         palette: &'static str,
     ) {
         self.mark_mixed(ui, label);
-        let current = self.int(label).clamp(0, 175) as u8;
-        let pick = self.palette_pick(ui, game, what, label, palette, current, None);
+        let current = self.int(label).clamp(0, 255) as u8;
+        let pick = self.palette_pick(ui, game, what, label, (palette, 255), current, None);
         if let Some(v) = pick.filter(|&v| v != current) {
             self.set_int(what, label, i64::from(v), FieldType::Byte);
         }
     }
 
     /// [`Form::palette_color`]'s chooser alone, showing colour `current`
-    /// (with `text` in place of its number): the colour picked.
+    /// (with `text` in place of its number) among a palette's, none past
+    /// the number beside it: the colour picked.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn palette_pick(
         &mut self,
@@ -2248,7 +2250,7 @@ impl Form<'_> {
         game: &mg_rules::GameData,
         what: &str,
         label: &str,
-        palette: &'static str,
+        (palette, last): (&'static str, u8),
         current: u8,
         text: Option<&str>,
     ) -> Option<u8> {
@@ -2263,7 +2265,7 @@ impl Form<'_> {
             l.palette(palette)
         };
         let id = ("palette-color", self.id(label));
-        crate::widgets::palette_color(ui, id, pal.as_deref(), what, current, text)
+        crate::widgets::palette_color_to(ui, id, last, pal.as_deref(), what, current, text)
     }
 
     /// A choice among 2DA rows (the field holds the row; `default` is its

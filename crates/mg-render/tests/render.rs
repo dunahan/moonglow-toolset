@@ -25,6 +25,29 @@ fn gpu() -> Option<Gpu> {
     base.as_ref().map(|(d, q)| Gpu::new(d.clone(), q.clone()))
 }
 
+/// A device on the adapter asked for by name: the default choice is
+/// [`mg_render::headless_adapter`]'s, the whole name of it names it, and a
+/// name of none is an error that opens no device and says what there is.
+#[test]
+fn a_device_is_made_on_the_adapter_named() {
+    use mg_render::backend::AdapterChoice;
+    mg_testkit::gpu::hold();
+    let Some(adapter) = mg_render::headless_adapter() else {
+        eprintln!("skipped: no GPU adapter");
+        return;
+    };
+    let info = adapter.get_info();
+    let default = mg_render::headless_adapter_on(&AdapterChoice::default()).unwrap().get_info();
+    assert_eq!(default, info);
+    let named = AdapterChoice::named(info.name.to_uppercase());
+    let on = mg_render::headless_adapter_on(&named).unwrap().get_info();
+    assert_eq!(on, info);
+    Gpu::headless_on(&named).expect("a device on it");
+    let none = AdapterChoice::named("no adapter is called this");
+    let e = Gpu::headless_on(&none).expect_err("no device");
+    assert!(e.contains("no adapter is called this") && e.contains(&info.name), "{e}");
+}
+
 /// The samples a pixel the 3D views can be drawn with on the test's
 /// device (Options › Area › Anti-aliasing): one, two and four where the
 /// adapter takes them for every target.
@@ -1098,6 +1121,85 @@ fn material_maps_shade() {
     let plain_again = grey(&shot3(model("white", [None; 3], None)));
     eprintln!("MTR normal map: {tilted} (plain {plain_again})");
     assert!(tilted > plain_again + 10.0);
+}
+
+/// A mesh that names material maps without a render hint is drawn as the
+/// same mesh with none (the client draws it with `fslit`, which reads no
+/// map): the maps the mesh names and those its material names alike. With
+/// the hint they are read and the picture differs. A material's parameters
+/// (Roughness and the like) are not this test's subject: the material here
+/// names maps only.
+#[test]
+fn a_mesh_without_a_render_hint_draws_without_its_maps() {
+    let Some(gpu) = gpu() else { return };
+    let mut assets = TestAssets::default();
+    assets.solid("white", [200, 200, 200, 255]);
+    assets.solid("plus_u_n", [191, 128, 255, 255]);
+    assets.solid("shiny_s", [255, 255, 255, 255]);
+    let mut mtr = mg_image::mtr::Mtr::default();
+    mtr.textures[1] = Some("plus_u_n".into());
+    mtr.textures[2] = Some("shiny_s".into());
+    assets.materials.insert("maps".into(), mtr);
+
+    // (maps on the mesh, material naming maps, render hint)
+    let card = |on_mesh: bool, material: bool, hint: bool| {
+        let mut m = quad();
+        let NodeKind::Mesh(mesh) = &mut m.nodes[1].kind else { unreachable!() };
+        mesh.uvs[0] = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        mesh.source_uv = vec![0, 1, 2, 3];
+        mesh.textures[0] = Some("white".into());
+        if on_mesh {
+            mesh.textures[1] = Some("plus_u_n".into());
+            mesh.textures[2] = Some("shiny_s".into());
+        }
+        if material {
+            mesh.material = Some("maps".into());
+        }
+        if hint {
+            mesh.renderhint = Some("NormalAndSpecMapped".into());
+        }
+        Arc::new(GpuModel::new(&gpu, Arc::new(m)))
+    };
+    let camera = Camera {
+        eye: Vec3::new(0.0, -0.5, 4.0),
+        target: Vec3::ZERO,
+        fov_y: 0.6,
+        near: 0.1,
+        far: 100.0,
+    };
+    let lit = AreaLight {
+        ambient: Vec3::splat(0.02),
+        diffuse: Vec3::splat(0.8),
+        direction: Vec3::new(1.0, 0.0, 1.0).normalize(),
+    };
+    let mut r = Renderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, 1);
+    let mut shot = |m: Arc<GpuModel>| {
+        let scene = Scene {
+            instances: vec![Instance::new(m, Mat4::IDENTITY)],
+            area: lit,
+            ..Default::default()
+        };
+        r.render_image(&gpu, &assets, &scene, &camera, 64, 64)
+    };
+    let plain = shot(card(false, false, false));
+    let differing = |a: &mg_image::Rgba, b: &mg_image::Rgba| {
+        a.data.iter().zip(&b.data).filter(|(x, y)| x != y).count()
+    };
+    for (name, on_mesh, material) in [
+        ("the mesh's maps", true, false),
+        ("the material's maps", false, true),
+        ("both", true, true),
+    ] {
+        let no_hint = shot(card(on_mesh, material, false));
+        let hinted = shot(card(on_mesh, material, true));
+        eprintln!(
+            "{name}: bytes differing from the plain card: no hint {}, hint {}",
+            differing(&plain, &no_hint),
+            differing(&plain, &hinted)
+        );
+        assert_eq!(plain.data, no_hint.data, "{name}, no hint: not read");
+        assert!(differing(&plain, &hinted) > 100, "{name}, with the hint: read");
+    }
 }
 
 /// Environment maps: a cube map (TXI `cube 1`, faces `name0`…`name5`)
@@ -3056,6 +3158,139 @@ fn two_models_see_through_meshes_go_by_their_instances_origins() {
     }
 }
 
+/// [`TestAssets`] as the game's assets read a name: an MTR's `texture0`
+/// over a texture of the MTR's own name, and [`mg_render::plain_name`]'s
+/// without the MTR.
+struct ByMtr(TestAssets);
+
+impl mg_render::Assets for ByMtr {
+    fn texture(&self, name: &str) -> Option<mg_render::LoadedTexture> {
+        let (name, plain) = mg_image::plt::split_plain(name);
+        let skin = self.0.materials.get(name).and_then(|m| m.textures[0].as_deref());
+        let name = skin.filter(|_| !plain).unwrap_or(name);
+        Some(mg_render::LoadedTexture {
+            texture: self.0.textures.get(name)?.clone(),
+            txi: self.0.txis.get(name).cloned().unwrap_or_default(),
+        })
+    }
+
+    fn material(&self, name: &str) -> Option<mg_image::mtr::Mtr> {
+        self.0.material(name)
+    }
+}
+
+/// A static mesh whose bitmap names an MTR goes by the mean of the image
+/// of the bitmap's own name, where there is one: not by its `texture0`'s,
+/// where that is another's (`see_through_fresh` in `client_render`), and
+/// also where the MTR names its own image or none, with the MTR's
+/// `transparency` or the mesh's hint (`see_through_mtr`, 2026-12-01). It
+/// goes by 1 where there is no such image (`batch10_static_against_soft`).
+/// (The client's images were DDS with the header's mean, on static cards;
+/// here the means are TXIs', and tiles' and dynamic cards are ours.) The
+/// red card's bitmap is the MTR `m`, the blue's a plain texture.
+#[test]
+fn a_static_mesh_whose_bitmap_names_an_mtr_goes_by_that_name_s_image() {
+    let Some(gpu) = gpu() else { return };
+    let card = |bitmap, hint: bool| {
+        let alpha = if hint { 1.0 } else { 0.5 };
+        let mut model = cards(&[Card { bitmap, alpha, at: Vec3::ZERO, turn: 0.0 }]);
+        if let NodeKind::Mesh(mesh) = &mut model.nodes[1].kind {
+            mesh.transparency_hint = u32::from(hint);
+        }
+        Arc::new(GpuModel::new(&gpu, Arc::new(model)))
+    };
+    let (red, hinted, blue) = (card("m", false), card("m", true), card("blue", false));
+    let wall = colored_quad(&gpu, [0.5, 0.5, 0.5]);
+    let behind = Mat4::from_translation(Vec3::new(0.0, 3.0, 0.8))
+        * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2)
+        * Mat4::from_scale(Vec3::splat(8.0));
+    let camera = Camera {
+        eye: Vec3::new(0.0, -8.0, 0.8),
+        target: Vec3::new(0.0, 0.0, 0.8),
+        fov_y: 0.9,
+        near: 0.1,
+        far: 100.0,
+    };
+    // (The MTR, its own name's image's mean, `skin`'s, the blue's, and
+    // which is drawn first: no such image where `None`, and in the
+    // last none at all: the card is white.)
+    let (other, itself, none) = ("texture0 skin\n", "texture0 m\n", "");
+    let (itself_soft, none_soft) = ("texture0 m\ntransparency 1\n", "transparency 1\n");
+    let cases = [
+        (other, Some(0.3), Some(0.9), 0.6, 'B'),
+        (other, Some(0.3), Some(0.9), 0.95, 'B'),
+        (other, Some(0.9), Some(0.3), 0.6, 'R'),
+        (itself, Some(0.7), None, 0.6, 'R'),
+        (itself, Some(0.7), None, 0.8, 'B'),
+        (itself_soft, Some(0.7), None, 0.6, 'R'),
+        (itself_soft, Some(0.7), None, 0.8, 'B'),
+        (none, Some(0.3), None, 0.6, 'B'),
+        (none, Some(0.9), None, 0.6, 'R'),
+        (none_soft, Some(0.7), None, 0.6, 'R'),
+        (none_soft, Some(0.7), None, 0.8, 'B'),
+        (other, None, Some(0.3), 0.6, 'R'),
+        (other, None, Some(0.3), 0.99, 'R'),
+        (other, None, None, 0.6, 'R'),
+    ];
+    let holders = [("placeable", true), ("tile", true), ("dynamic", false)];
+    for ((holder, static_), hint) in
+        holders.into_iter().flat_map(|holder| [(holder, false), (holder, true)])
+    {
+        let (red, texels) = if hint { (&hinted, 128) } else { (&red, 255) };
+        for (i, (text, own, skin, blue_mean, first)) in cases.into_iter().enumerate() {
+            if hint && own.is_none() && skin.is_none() {
+                // (Without a texture and of `alpha` 1, it is not see-through.)
+                continue;
+            }
+            for red_near in [true, false] {
+                let mut assets = TestAssets::default();
+                let mean = |m: f32| mg_image::txi::Txi::parse(format!("alphamean {m}").as_bytes());
+                assets.solid("blue", [0, 0, 255, 255]);
+                assets.txis.insert("blue".into(), mean(blue_mean));
+                for (name, m) in [("m", own), ("skin", skin)] {
+                    if let Some(m) = m {
+                        assets.solid(name, [255, 0, 0, texels]);
+                        assets.txis.insert(name.into(), mean(m));
+                    }
+                }
+                assets.materials.insert("m".into(), mg_image::mtr::Mtr::parse(text.as_bytes()));
+                let place = |model: &Arc<GpuModel>, nearer: bool| {
+                    let (x, y) = if nearer { (-0.3, -0.5) } else { (0.3, 0.5) };
+                    Instance {
+                        receives_shadows: static_,
+                        tile: holder == "tile",
+                        ..Instance::new(model.clone(), Mat4::from_translation(Vec3::new(x, y, 0.0)))
+                    }
+                };
+                let scene = Scene {
+                    instances: vec![
+                        Instance::new(wall.clone(), behind),
+                        place(red, red_near),
+                        place(&blue, !red_near),
+                    ],
+                    area: AreaLight { ambient: Vec3::splat(1.0), ..Default::default() },
+                    ..Default::default()
+                };
+                let mut r = Renderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, 1);
+                let img = r.render_image(&gpu, &ByMtr(assets), &scene, &camera, 96, 96);
+                let at = |p: Vec3| {
+                    let c = (camera.projection(1.0) * camera.view()).project_point3(p);
+                    img.pixel(((c.x + 1.0) * 48.0) as u32, ((1.0 - c.y) * 48.0) as u32)
+                };
+                let overlap = at(Vec3::new(0.0, -0.5, 1.0));
+                let alone = at(Vec3::new(-0.9, -0.5, 1.0));
+                let nearer_first = (0..3).all(|k| overlap[k].abs_diff(alone[k]) <= 6);
+                // (Dynamic: the farther first, whatever the means.)
+                let want = static_ && (first == 'R') == red_near;
+                let case = format!("{holder} {i}, hint {hint}, red near {red_near}");
+                // (Red alone, blue alone: both cards are drawn.)
+                assert!(alone[if red_near { 0 } else { 2 }] > 140, "{case}: {alone:?}");
+                assert_eq!(nearer_first, want, "{case}: {overlap:?} over {alone:?}");
+            }
+        }
+    }
+}
+
 /// Static placeables' and tiles' see-through meshes (mesh `alpha` under 1)
 /// go by their textures' alpha means, the highest first, before the
 /// dynamic ones', whichever is nearer, as the client draws them
@@ -4640,6 +4875,144 @@ fn coplanar_meshes_of_one_material_keep_the_scene_s_order() {
             || (red_first, blue_first) == ([0, 0, 255, 255], [255, 0, 0, 255]),
         "{red_first:?} {blue_first:?}"
     );
+}
+
+/// What a renderer drew before, and so in which places it keeps its materials
+/// and pipelines, does not decide which of two coplanar meshes of different
+/// materials wins: two renderers that made them in opposite orders draw the
+/// same picture, whichever comes first in the scene, and bind the same
+/// number of times.
+#[test]
+fn coplanar_meshes_of_two_materials_are_drawn_alike_by_every_renderer() {
+    let Some(gpu) = gpu() else { return };
+    let assets = clip_space_assets();
+    let (_, camera) = clip_space_scene(&gpu);
+    let mesh = |t: &str| standing_quad(&gpu, t, Vec3::new(0.0, 0.0, 1.0), 0.75);
+    let (red, blue, green) = (mesh("red"), mesh("blue"), mesh("green"));
+    let all = [&red, &blue, &green];
+    let shot = |r: &mut Renderer, instances: Vec<&Instance>| {
+        let instances: Vec<Instance> = instances.into_iter().cloned().collect();
+        let n = instances.len();
+        let scene = Scene { instances, background: [0.0, 0.0, 0.0], ..Default::default() };
+        let img = r.render_image(&gpu, &assets, &scene, &camera, 64, 64);
+        assert_eq!(r.game_shader_failures(), &[]);
+        assert_eq!(r.drawn.game, n, "{:?}", r.drawn);
+        (img.data, r.drawn.materials, r.drawn.pipelines)
+    };
+    // Each pair, and all three, in both orders of the scene; by renderers
+    // that made the materials in each order.
+    let pictures = |made: [&Instance; 3]| {
+        let mut r = Renderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, 1);
+        r.game_shaders = true;
+        for m in made {
+            shot(&mut r, vec![m]);
+        }
+        let mut out = Vec::new();
+        for i in 0..3 {
+            let (a, b) = (all[i], all[(i + 1) % 3]);
+            out.push(shot(&mut r, vec![a, b]));
+            out.push(shot(&mut r, vec![b, a]));
+        }
+        out.push(shot(&mut r, vec![&red, &blue, &green]));
+        out.push(shot(&mut r, vec![&green, &blue, &red]));
+        out
+    };
+    let first = pictures([&red, &blue, &green]);
+    for (what, made) in [
+        ("made the other way round", [&green, &blue, &red]),
+        ("made with blue first", [&blue, &red, &green]),
+    ] {
+        for (i, (a, b)) in first.iter().zip(pictures(made)).enumerate() {
+            assert!(a.0 == b.0, "picture {i}: {what}");
+            assert_eq!((a.1, a.2), (b.1, b.2), "picture {i}: what is bound, {what}");
+        }
+    }
+}
+
+/// The same for two coplanar meshes of two program pairs, the pipelines
+/// made in opposite orders.
+#[test]
+fn coplanar_meshes_of_two_programs_are_drawn_alike_by_every_renderer() {
+    let Some(gpu) = gpu() else { return };
+    let mut assets = clip_space_assets();
+    assets.opaque("white", [255, 255, 255]);
+    for (name, rgb) in [("wall", "1.0, 0.0, 0.0"), ("rug", "0.0, 0.0, 1.0")] {
+        let program = format!(
+            "#define SHADER_TYPE 2\nvarying vec2 vUv;\nvoid main ()\n{{\n    \
+             gl_FragColor = vec4({rgb}, 1.0);\n}}\n"
+        );
+        assets.shaders.insert(format!("fs{name}"), program);
+        let mtr = format!("customshaderVS vslit\ncustomshaderFS fs{name}\ntexture0 white\n");
+        assets.materials.insert(name.into(), mg_image::mtr::Mtr::parse(mtr.as_bytes()));
+    }
+    let (_, camera) = clip_space_scene(&gpu);
+    let mesh = |t: &str| standing_quad(&gpu, t, Vec3::new(0.0, 0.0, 1.0), 0.75);
+    let (wall, rug) = (mesh("wall"), mesh("rug"));
+    let shot = |r: &mut Renderer, instances: Vec<Instance>| {
+        let n = instances.len();
+        let scene = Scene { instances, background: [0.0, 0.0, 0.0], ..Default::default() };
+        let img = r.render_image(&gpu, &assets, &scene, &camera, 64, 64);
+        assert_eq!(r.game_shader_failures(), &[]);
+        assert_eq!(r.drawn.game, n, "{:?}", r.drawn);
+        img.pixel(32, 32)
+    };
+    let pictures = |made: [&Instance; 2]| {
+        let mut r = Renderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, 1);
+        r.game_shaders = true;
+        for m in made {
+            shot(&mut r, vec![m.clone()]);
+        }
+        [
+            shot(&mut r, vec![wall.clone(), rug.clone()]),
+            shot(&mut r, vec![rug.clone(), wall.clone()]),
+        ]
+    };
+    assert_eq!(pictures([&wall, &rug]), pictures([&rug, &wall]));
+}
+
+/// A source let go of frees its materials' places, in no order of their
+/// own: the ones made in them later draw as a renderer that had none drawn
+/// before does. (Eight renderers: each frees the places in an order of its
+/// own.)
+#[test]
+fn coplanar_meshes_are_drawn_alike_after_a_source_is_let_go() {
+    let Some(gpu) = gpu() else { return };
+    let source = || {
+        let mut a = clip_space_assets();
+        a.identity = Some(mg_resman::Identity::new());
+        a
+    };
+    let (_, camera) = clip_space_scene(&gpu);
+    let names = ["red", "blue", "green"];
+    let scene = || Scene {
+        instances: (names.iter())
+            .map(|t| standing_quad(&gpu, t, Vec3::new(0.0, 0.0, 1.0), 0.75))
+            .collect(),
+        background: [0.0, 0.0, 0.0],
+        ..Default::default()
+    };
+    let after = source();
+    let scene = scene();
+    let picture = |r: &mut Renderer, a: &TestAssets| {
+        let img = r.render_image(&gpu, a, &scene, &camera, 64, 64);
+        assert_eq!(r.game_shader_failures(), &[]);
+        assert_eq!(r.drawn.game, 3, "{:?}", r.drawn);
+        img.data
+    };
+    let renderer = || {
+        let mut r = Renderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, 1);
+        r.game_shaders = true;
+        r
+    };
+    let fresh = picture(&mut renderer(), &after);
+    for i in 0..8 {
+        let mut r = renderer();
+        let before = source();
+        picture(&mut r, &before);
+        drop(before);
+        r.age_textures(std::time::Duration::from_secs(2));
+        assert!(picture(&mut r, &after) == fresh, "renderer {i}");
+    }
 }
 
 /// The authored include and pair of
@@ -7424,6 +7797,217 @@ fn moonglow_s_own_water_is_hidden_behind_a_soft_card() {
                 "{samples}x, shaders {shaders}: {wrong} of {} card pixels show the water",
                 card_px.len()
             );
+        }
+    }
+}
+
+/// A card ([`cards`]) of `card` (its texture, its mesh's alpha) and one of
+/// shiny water (its texture, its `alpha` and `transparencyhint`), the card
+/// 1 m before the water or behind it and 0.6 m beside it, held by static
+/// placeables or dynamic ones, drawn by Moonglow's own water (the Shaders
+/// switch off, or on with the game's water off): the colors where the two
+/// overlap, with both, with the card alone and with the water alone.
+struct OwnWaterPair {
+    card: (&'static str, f32),
+    water: (&'static str, f32, u32),
+    card_near: bool,
+    statics: bool,
+    shaders: bool,
+    /// The water's instance's.
+    opacity: f32,
+    samples: u32,
+}
+
+impl OwnWaterPair {
+    /// [`OwnWaterPair::drawn`]'s with both, the card and the water alone.
+    fn overlap(&self, gpu: &Gpu) -> [[u8; 4]; 3] {
+        let [both, card, water, _] = self.drawn(gpu);
+        [both, card, water]
+    }
+
+    /// The wall behind them alone.
+    fn wall(&self, gpu: &Gpu) -> [u8; 4] {
+        self.drawn(gpu)[3]
+    }
+
+    fn drawn(&self, gpu: &Gpu) -> [[u8; 4]; 4] {
+        let mut assets = clip_space_assets();
+        let water = "bumpmaptexture shinywater\n";
+        let txi = |text: &str| mg_image::txi::Txi::parse(text.as_bytes());
+        assets.solid("soft", [255, 0, 0, 128]);
+        assets.solid("plain", [255, 0, 0, 255]);
+        assets.opaque("pool", [0, 255, 0]);
+        assets.txis.insert("pool".into(), txi(water));
+        // (A DDS with the rippling procedure: Moonglow's water draws it gray.)
+        let blue = mg_image::Rgba { width: 8, height: 8, data: [0, 0, 255, 200].repeat(64) };
+        let dds = mg_image::encode::compress(&blue, mg_image::Format::Bc3, true, false);
+        assets.textures.insert("rippled".into(), dds);
+        assets
+            .txis
+            .insert("rippled".into(), txi(&format!("{water}proceduretype arturo\ndistort 1\n")));
+        let (near, far) = (Vec3::new(-0.3, -0.5, 0.0), Vec3::new(0.3, 0.5, 0.0));
+        let instance = |bitmap, alpha, hint, nearer: bool, opacity| {
+            let mut m = cards(&[Card { bitmap, alpha, at: Vec3::ZERO, turn: 0.0 }]);
+            let NodeKind::Mesh(mesh) = &mut m.nodes[1].kind else { unreachable!() };
+            mesh.transparency_hint = hint;
+            let at = Mat4::from_translation(if nearer { near } else { far });
+            let model = Arc::new(GpuModel::new(gpu, Arc::new(m)));
+            Instance { receives_shadows: self.statics, opacity, ..Instance::new(model, at) }
+        };
+        let card = instance(self.card.0, self.card.1, 0, self.card_near, 1.0);
+        let (bitmap, alpha, hint) = self.water;
+        let water = instance(bitmap, alpha, hint, !self.card_near, self.opacity);
+        let behind = Mat4::from_translation(Vec3::new(0.0, 3.0, 0.8))
+            * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2)
+            * Mat4::from_scale(Vec3::splat(8.0));
+        let wall = Instance::new(colored_quad(gpu, [0.5, 0.5, 0.5]), behind);
+        let camera = Camera {
+            eye: Vec3::new(0.0, -8.0, 0.8),
+            target: Vec3::new(0.0, 0.0, 0.8),
+            fov_y: 0.9,
+            near: 0.1,
+            far: 100.0,
+        };
+        let of = |with: &[&Instance]| {
+            let scene = Scene {
+                instances: std::iter::once(&wall).chain(with.iter().copied()).cloned().collect(),
+                area: AreaLight { ambient: Vec3::splat(1.0), ..Default::default() },
+                ..Default::default()
+            };
+            let mut r = Renderer::new(gpu, wgpu::TextureFormat::Rgba8Unorm, self.samples);
+            (r.game_shaders, r.game_water) = (self.shaders, false);
+            let img = r.render_image(gpu, &assets, &scene, &camera, 96, 96);
+            assert_eq!(r.game_shader_failures(), &[]);
+            let c =
+                (camera.projection(1.0) * camera.view()).project_point3(Vec3::new(0.0, -0.5, 1.0));
+            img.pixel(((c.x + 1.0) * 48.0) as u32, ((1.0 - c.y) * 48.0) as u32)
+        };
+        // (The near one placed first, as a module's might be.)
+        let both = if self.card_near { [&card, &water] } else { [&water, &card] };
+        [of(&both), of(&[&card]), of(&[&water]), of(&[])]
+    }
+
+    /// What it is, for a message.
+    fn context(&self) -> String {
+        format!(
+            "{}x, shaders {}, static {}: card {:?} {} water {:?}",
+            self.samples,
+            self.shaders,
+            self.statics,
+            self.card,
+            if self.card_near { "before" } else { "behind" },
+            self.water
+        )
+    }
+}
+
+/// Whether two colors are the same, as near as two paths draw them.
+fn same_color(a: [u8; 4], b: [u8; 4]) -> bool {
+    (0..3).all(|k| a[k].abs_diff(b[k]) <= 6)
+}
+
+/// Moonglow's own shiny water with `transparencyhint` (most of the stock
+/// tiles' water) is drawn after the see-through meshes, as its water
+/// without the hint: a card before it hides it, and one behind it is not
+/// drawn over it. (It was drawn with the see-through meshes' solid parts,
+/// before every card, which was laid over it: `batch10_static_against_soft`,
+/// pair 16.) A blueprint about to be placed, drawn see-through, keeps its
+/// water among the others.
+#[test]
+fn moonglow_s_own_water_with_the_hint_is_hidden_behind_a_see_through_card() {
+    let Some(gpu) = gpu() else { return };
+    for samples in sample_counts(&gpu) {
+        for shaders in [false, true] {
+            for card in [("plain", 0.5), ("soft", 1.0)] {
+                for bitmap in ["pool", "rippled"] {
+                    for statics in [true, false] {
+                        for card_near in [true, false] {
+                            let p = OwnWaterPair {
+                                card,
+                                water: (bitmap, 1.0, 1),
+                                card_near,
+                                statics,
+                                shaders,
+                                opacity: 1.0,
+                                samples,
+                            };
+                            let [both, card, water] = p.overlap(&gpu);
+                            assert!(!same_color(card, water), "{}", p.context());
+                            let expected = if card_near { card } else { water };
+                            assert!(
+                                same_color(both, expected),
+                                "{}: {both:?}, the card alone {card:?}, the water alone {water:?}",
+                                p.context()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let p = OwnWaterPair {
+            card: ("soft", 1.0),
+            water: ("pool", 1.0, 1),
+            card_near: true,
+            statics: false,
+            shaders: false,
+            opacity: 0.5,
+            samples,
+        };
+        let [both, card, _] = p.overlap(&gpu);
+        assert!(!same_color(both, card), "a ghost's water is under the card: {}", p.context());
+    }
+}
+
+/// Moonglow's own shiny water of mesh `alpha` under 1 (ttu01's) is drawn
+/// after the see-through meshes as that of alpha 1, keeping its blending:
+/// a soft card before it hides it, and one behind it is seen through it.
+/// (Static, it went among them by its texture's mean, before a soft card's
+/// lower one: the card was laid over it, and one under it was hidden.) No
+/// game picture is behind this: the code of the Shaders on was read alone
+/// (`late`, and its comment on the Shrine of Umberlee's water).
+#[test]
+fn moonglow_s_own_water_of_alpha_under_1_is_drawn_after_the_see_through_meshes() {
+    let Some(gpu) = gpu() else { return };
+    for samples in sample_counts(&gpu) {
+        for shaders in [false, true] {
+            for bitmap in ["pool", "rippled"] {
+                for statics in [true, false] {
+                    let pair = |card_near| OwnWaterPair {
+                        card: ("soft", 1.0),
+                        water: (bitmap, 0.7, 0),
+                        card_near,
+                        statics,
+                        shaders,
+                        opacity: 1.0,
+                        samples,
+                    };
+                    let p = pair(true);
+                    let [both, card, water] = p.overlap(&gpu);
+                    assert!(!same_color(card, water), "{}", p.context());
+                    assert!(
+                        same_color(both, card),
+                        "{}: {both:?}, the card alone {card:?}, the water alone {water:?}",
+                        p.context()
+                    );
+                    let p = pair(false);
+                    let [both, card, water] = p.overlap(&gpu);
+                    // (The water blended over the card: the water over the
+                    // wall, and what the card changes of the wall by what
+                    // the water leaves of it.)
+                    let wall = p.wall(&gpu);
+                    let over: [u8; 4] = std::array::from_fn(|k| {
+                        let changed = f32::from(card[k]) - f32::from(wall[k]);
+                        (f32::from(water[k]) + 0.3 * changed).round().clamp(0.0, 255.0) as u8
+                    });
+                    assert!(!same_color(over, water), "{}: {over:?}", p.context());
+                    assert!(
+                        same_color(both, over),
+                        "{}: {both:?}, expected {over:?} (the card alone {card:?}, the water alone \
+                         {water:?})",
+                        p.context()
+                    );
+                }
+            }
         }
     }
 }
@@ -11640,5 +12224,167 @@ fn a_far_soft_edge_shows_its_transparent_texels_colors() {
             .unwrap();
         eprintln!("edge, Shaders {shaders}: green {green}");
         assert!(green > 15, "the edge, Shaders {shaders}: its green beside it {green}");
+    }
+}
+
+/// A texture is sampled by its image's TXI, as the game client samples it
+/// (`client_render`'s `filter_run`, 2026-12-01), by both paths, a mesh's
+/// and a particle's alike: `filter 0` the nearest texel near and far (far
+/// of one level, its levels kept), `mipmap 0` alone linear near and the
+/// nearest texel far, of the first level; with both, nearest in both and
+/// the first level. An MTR's own TXI says nothing of it, its image's does.
+#[test]
+fn a_texture_is_sampled_by_its_image_s_txi() {
+    let Some(gpu) = gpu() else { return };
+    // Near: 16 texels, dark left and light right. Far: a checker, with
+    // smaller levels of a color each (DXT1, as a DDS stores them).
+    let half = mg_image::Rgba {
+        width: 16,
+        height: 16,
+        data: (0..256).flat_map(|i| if i % 16 < 8 { [0, 0, 0, 255] } else { [255; 4] }).collect(),
+    };
+    let block = |c: u16| [c.to_le_bytes(), c.to_le_bytes(), [0; 2], [0; 2]].concat();
+    let (red, green, blue, black, white) = (0xF800, 0x07E0, 0x001F, 0, 0xFFFF);
+    let levels = mg_image::Texture {
+        width: 16,
+        height: 16,
+        format: mg_image::Format::Bc1,
+        mips: vec![
+            (0..16).flat_map(|b| block(if (b + b / 4) % 2 == 0 { black } else { white })).collect(),
+            block(red).repeat(4),
+            block(green),
+            block(blue),
+            block(blue),
+        ],
+        has_alpha: false,
+        alpha_mean: None,
+    };
+    let mut assets = TestAssets::default();
+    authored_lit_pair(&mut assets);
+    authored_particle_pair(&mut assets);
+    let kinds = ["", "filter 0\n", "filter 0\nmipmap 0\n", "filter 1\nmipmap 0\n", "mipmap 0\n"];
+    let txi = |t: &str| mg_image::txi::Txi::parse(t.as_bytes());
+    for (k, t) in kinds.iter().enumerate() {
+        assets.textures.insert(format!("near{k}"), half.clone().into_texture(false));
+        assets.txis.insert(format!("near{k}"), txi(t));
+        assets.textures.insert(format!("far{k}"), levels.clone());
+        assets.txis.insert(format!("far{k}"), txi(t));
+    }
+    // (5: an image with `filter 0` behind an MTR; 6: the MTR's TXI alone.)
+    for (k, of_image) in [(5, true), (6, false)] {
+        let image = format!("image{k}");
+        assets.textures.insert(image.clone(), half.clone().into_texture(false));
+        let name = if of_image { image.clone() } else { format!("near{k}") };
+        assets.txis.insert(name, txi("filter 0\n"));
+        let mtr = mg_image::mtr::Mtr::parse(format!("texture0 {image}\n").as_bytes());
+        assets.materials.insert(format!("near{k}"), mtr);
+    }
+    let camera = Camera {
+        eye: Vec3::new(0.0, -10.0, 0.0),
+        target: Vec3::ZERO,
+        fov_y: 0.8,
+        near: 0.1,
+        far: 100.0,
+    };
+    let scene = |instances, particles| Scene {
+        instances,
+        particles,
+        area: mg_render::AreaLight {
+            ambient: Vec3::splat(0.5),
+            diffuse: Vec3::ZERO,
+            direction: Vec3::Z,
+        },
+        background: [0.3, 0.3, 0.3],
+        ..Default::default()
+    };
+    // How many pixels of the middle row lie between dark and light.
+    let (side, gray) = (256, |p: [u8; 4]| p[..3].iter().copied().max().unwrap());
+    let between = |img: &mg_image::Rgba| {
+        let row: Vec<u8> = (72..184).map(|x| gray(img.pixel(x, 128))).collect();
+        let (dark, light) = (row[0], row[row.len() - 1]);
+        assert!(light.abs_diff(dark) > 100, "{row:?}");
+        row.iter().filter(|v| v.abs_diff(dark) > 16 && v.abs_diff(light) > 16).count()
+    };
+    let shot = |shaders: bool, s: &Scene| {
+        let mut r = Renderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, 1);
+        r.game_shaders = shaders;
+        let img = r.render_image(&gpu, &assets, s, &camera, side, side);
+        assert_eq!(r.game_shader_failures(), &[]);
+        img
+    };
+    // One renderer for pictures of either: each keeps its own sampler.
+    let mut one = Renderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, 1);
+    for (k, nearest) in [(0, false), (1, true), (0, false), (3, false), (2, true)] {
+        let quad = textured_quad(&gpu, &format!("near{k}"), Vec3::ZERO, 2.0);
+        let img =
+            one.render_image(&gpu, &assets, &scene(vec![quad], Vec::new()), &camera, side, side);
+        assert_eq!(between(&img) <= 1, nearest, "near{k} in turn");
+    }
+    for shaders in [false, true] {
+        for (k, nearest) in [false, true, true, false, false, true, false].into_iter().enumerate() {
+            let quad = textured_quad(&gpu, &format!("near{k}"), Vec3::ZERO, 2.0);
+            let n = between(&shot(shaders, &scene(vec![quad], Vec::new())));
+            assert_eq!(n <= 1, nearest, "near{k}, Shaders {shaders}: {n}");
+            assert!(n <= 1 || n >= 4, "near{k}, Shaders {shaders}: {n}");
+        }
+        for (k, _) in kinds.iter().enumerate() {
+            // (As many texels a pixel as lie between two levels.)
+            let mut model = quad();
+            if let NodeKind::Mesh(m) = &mut model.nodes[1].kind {
+                m.textures[0] = Some(format!("far{k}"));
+                m.uvs[0] = vec![[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0]];
+            }
+            let model = Arc::new(GpuModel::new(&gpu, Arc::new(model)));
+            let t = Mat4::from_rotation_x(90f32.to_radians()) * Mat4::from_scale(Vec3::splat(0.38));
+            let img = shot(shaders, &scene(vec![Instance::new(model, t)], Vec::new()));
+            let seen: Vec<[u8; 4]> = (0..49).map(|i| img.pixel(125 + i % 7, 125 + i / 7)).collect();
+            let what = format!("far{k}, Shaders {shaders}: {:?}", &seen[..3]);
+            match k {
+                // Two levels at once.
+                0 => assert!(seen.iter().all(|p| p[1] > p[0] + 24 && p[2] > p[0] + 24), "{what}"),
+                // One level alone.
+                1 => assert!(
+                    seen.iter().all(|p| p[1] > p[0] + 100 && p[2].abs_diff(p[0]) <= 8),
+                    "{what}"
+                ),
+                // The first level's texels, black or white and nothing between.
+                _ => {
+                    let (lo, hi) =
+                        (seen.iter().map(|p| gray(*p)).min(), seen.iter().map(|p| gray(*p)).max());
+                    let (lo, hi) = (lo.unwrap(), hi.unwrap());
+                    assert!(hi - lo > 100, "{what}");
+                    assert!(
+                        seen.iter().all(|p| gray(*p) - lo <= 8 || hi - gray(*p) <= 8),
+                        "{what}"
+                    );
+                }
+            }
+        }
+        for (k, nearest) in [(0, false), (1, true), (2, true), (4, false)] {
+            let text = format!(
+                "newmodel fx\nsetsupermodel fx NULL\nclassification Effect\n\
+                 setanimationscale 1\nbeginmodelgeom fx\nnode dummy fx\n  parent NULL\nendnode\n\
+                 node emitter e\n  parent fx\n  position 0 0 0\n  update Fountain\n  render Normal\n  \
+                 blend Normal\n  texture near{k}\n  loop 1\n  xgrid 1\n  ygrid 1\n  spawntype 0\n  \
+                 birthrate 1\n  lifeExp 100\n  velocity 0\n  randvel 0\n  spread 0\n  mass 0\n  \
+                 particleRot 0\n  sizeStart 4\n  sizeEnd 4\n  xsize 0\n  ysize 0\n  alphaStart 1\n  \
+                 alphaEnd 1\n  colorStart 1 1 1\n  colorEnd 1 1 1\nendnode\nendmodelgeom fx\n\
+                 donemodel fx\n"
+            );
+            let model = Arc::new(Model::read(text.as_bytes()).unwrap());
+            let gm = Arc::new(GpuModel::new(&gpu, model.clone()));
+            let mut p = mg_render::particles::Particles::new(&model);
+            let mut particles = Vec::new();
+            for _ in 0..200 {
+                p.update(&model, None, 0.0, 0.02, &gm.rest, Mat4::IDENTITY);
+                particles = p.batches(&model, None, 0.0, &gm.rest, Mat4::IDENTITY, camera.view());
+                if particles.iter().any(|b| !b.vertices.is_empty()) {
+                    break;
+                }
+            }
+            let n = between(&shot(shaders, &scene(Vec::new(), particles)));
+            assert_eq!(n <= 1, nearest, "particle {k}, Shaders {shaders}: {n}");
+            assert!(n <= 1 || n >= 4, "particle {k}, Shaders {shaders}: {n}");
+        }
     }
 }

@@ -3,7 +3,7 @@ type: Manual Page
 title: Blueprints
 description: Blueprints - the palettes in the Right Dock (types, Standard and Custom, search, List and Gallery, Group by, categories, the right-click menu), the Appearance Gallery, the blueprint editors (header with OK and Cancel, the page list and pages on one scroll, sections in columns, each kind's pages including a creature's Sound set and Faction on Basic), the wizards, Update Instances, and instances in the Properties panel.
 tags: [manual, blueprints, palettes]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-11-30T13:06:36Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-01T16:42:22Z }
 ---
 
 # Blueprints
@@ -150,6 +150,11 @@ it back); the blueprint stays where it is.
 
 A right click on a blueprint, on a category or in the room under the
 list offers **New Creature…** (or the kind shown): the wizard New… opens.
+In the Custom palette, a category, a group and the room also offer
+**Add Category…**: the Categories window (below) opens with the
+keyboard in Name, for a new one beside that category, in that group or
+at the top. Type its name, then **Add Category** and OK. A project's
+own groups (Group by) don't offer it.
 
 **Categories…** (under **More**) edits the categories blueprints of the type
 shown go in: **Add Category**, **Add Group** (a branch that holds
@@ -1275,6 +1280,19 @@ six channels. A channel left at **Default** takes the armor's color;
 inventory icon (a part's piece of it, as the game's inventory shows it)
 show them. Aurora has no page for these (the game added them for scripts) and
 Moonglow keeps the ones an armor already has.
+
+The lists of colors, a creature's and an item's, have a color for each
+row of the palette texture (`pal_cloth01` and the others): 176 in the
+game's, 0 to 175, and up to 256 in one of your own, which the game draws
+too (a script's `SetColor` and `CopyItemAndModify` stop at 175). The
+rows are those of the palette the game would load, yours if you have
+replaced it, so a shorter one lists fewer. A color past the palette's
+last row, set by another program, keeps its number, which the list shows
+until you pick another. Moonglow draws it gray. What the game draws for a
+color past a shorter palette's last row isn't known. With the list focused, the down arrow, Page Down and
+End leave it as it is. The up arrow and Page Up step back from it into
+the list, and Home goes to the first color. A part's list ends at 254,
+as a part's color of 255 is none and shows as Default.
 
 ### Placeables and doors
 

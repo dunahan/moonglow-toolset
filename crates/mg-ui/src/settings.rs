@@ -162,23 +162,45 @@ pub enum OpenEditors {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub enum AreasHeight {
     /// As high as leaves every other group's row in sight under it.
-    #[default]
     Fit,
     /// This many rows high (at least the well's least, five).
     Rows(u16),
-    /// No well: the areas laid out in the tree, which alone scrolls.
+    /// Opened out: the areas down to the panel's foot, the groups under
+    /// them hidden ([`Settings::areas_hidden`], the owner's ruling of
+    /// 2026-12-01), shown again fitted. The default. (Where every area
+    /// fits with the groups shown, the tree shows them unless the builder
+    /// hid them: `tree::groups_hidden`.)
+    #[default]
     Open,
 }
 
+impl Settings {
+    /// Whether the Module panel's groups under the Areas group are hidden,
+    /// the areas down to the panel's foot: by [`Settings::areas_alone`] or
+    /// opened out, one state (the owner's ruling of 2026-12-01).
+    pub fn areas_hidden(&self) -> bool {
+        self.areas_alone || self.areas_height == AreasHeight::Open
+    }
+
+    /// Hides the groups under the Areas group (the height kept, for the way
+    /// back), or shows them, as high as before: opened out, fitted.
+    pub fn set_areas_hidden(&mut self, hidden: bool) {
+        self.areas_alone = hidden;
+        if !hidden && self.areas_height == AreasHeight::Open {
+            self.areas_height = AreasHeight::Fit;
+        }
+    }
+}
+
 impl AreasHeight {
-    /// Whether it is the default, [`AreasHeight::Fit`] (not written).
-    pub fn is_fit(&self) -> bool {
-        *self == AreasHeight::Fit
+    /// Whether it is the default, [`AreasHeight::Open`] (not written).
+    pub fn is_default(&self) -> bool {
+        *self == AreasHeight::default()
     }
 }
 
 /// Read as the [`Named`] settings are: a name this version doesn't know
-/// (without a value) is the default, [`AreasHeight::Fit`].
+/// (without a value) is the default, [`AreasHeight::Open`].
 impl<'de> Deserialize<'de> for AreasHeight {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<AreasHeight, D::Error> {
         use serde::de::{EnumAccess, VariantAccess};
@@ -192,8 +214,8 @@ impl<'de> Deserialize<'de> for AreasHeight {
                 let (Name(name), variant) = data.variant()?;
                 match name.as_str() {
                     "Rows" => Ok(AreasHeight::Rows(variant.newtype_variant()?)),
-                    "Open" => variant.unit_variant().map(|()| AreasHeight::Open),
-                    _ => variant.unit_variant().map(|()| AreasHeight::Fit),
+                    "Fit" => variant.unit_variant().map(|()| AreasHeight::Fit),
+                    _ => variant.unit_variant().map(|()| AreasHeight::default()),
                 }
             }
         }
@@ -1016,12 +1038,15 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layers_panel_height: Option<u32>,
     /// How high the Module panel's Areas group is (`tree::areas_well`):
-    /// fitted, in a well of its own that leaves every other group's row in
-    /// sight (the default); a height in rows its foot was dragged to; or
-    /// opened out in the tree, as before 5.1, the tree alone scrolling
-    /// (builders' request of 2026-11-24). Per installation, not per
-    /// module. Written only once chosen, so files stay as they were.
-    #[serde(skip_serializing_if = "AreasHeight::is_fit")]
+    /// opened out (the default since 5.11): down to the panel's foot, the
+    /// groups under it hidden, as [`Settings::areas_alone`] (one state since
+    /// the owner's ruling of 2026-12-01; 5.11's opened out laid the areas
+    /// out in the tree); fitted, in a well of its own that leaves every
+    /// other group's row in sight; or a height in rows its foot was dragged
+    /// to. Per installation, not per module. Not written while it is the
+    /// default: a file from before 5.11 without it (Fit was the default
+    /// then, and not written) is read as opened out.
+    #[serde(skip_serializing_if = "AreasHeight::is_default")]
     pub areas_height: AreasHeight,
     /// The Left Dock's Outliner folded to its header by its chevron
     /// (Taro49's report, the owner's ruling of 2026-11-28, option B): the
@@ -1032,11 +1057,11 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "is_false")]
     pub outliner_folded: bool,
     /// The Module panel's groups under the Areas group hidden by a double
-    /// click on the grip at the areas' foot (the owner's ruling on 5.7.0's
-    /// fixes, for a builder who wants the areas and the Outliner alone):
-    /// the areas take the room down to the panel's foot, and a double
-    /// click there brings the groups back. Shown while the Filter has
-    /// something typed. Per installation; View › Reset Layout shows them.
+    /// click on the grip at the areas' foot or its drag to the panel's (the
+    /// owner's rulings on 5.7.0's fixes and of 2026-12-01, for a builder
+    /// who wants the areas and the Outliner alone): the areas take the room
+    /// down to the panel's foot, and a double click or a drag up there
+    /// brings the groups back. Per installation; View › Reset Layout shows them.
     /// Written only when true, so files stay as they were.
     #[serde(default, skip_serializing_if = "is_false")]
     pub areas_alone: bool,
@@ -1102,6 +1127,12 @@ pub struct Settings {
     /// How large Tile Properties' variants' pictures are, points (their
     /// slider's; `None`: the usual size).
     pub tile_variant_side: Option<u16>,
+    /// Tile Properties with All Tiles on shows All Tiles alone, its Expand
+    /// pressed: the switch and what is under it, the lights, the height
+    /// and the textures hidden. Kept while All Tiles is off; View › Reset
+    /// Layout ends it. Written only when true, so files stay as they were.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub all_tiles_expanded: bool,
     /// Options > General: Show ResRefs beside names: `Name (resref)` in
     /// the palettes, and in the module tree (where it lists by name) the
     /// ResRef dimmed after the name (`tree::RowWords`).
@@ -3134,15 +3165,50 @@ mod tests {
         assert_eq!(AreaRightLayout::default().normalized(), AreaRightLayout::two_columns());
     }
 
-    /// The Areas group's height: not written while fitted (files stay as
-    /// they were), each other value written and read back (RON and JSON),
-    /// a name a newer version wrote read as fitted with the rest kept, and
-    /// merged with another window's as the docks' sizes are.
+    /// The Areas group's height: not written while opened out (the default;
+    /// a file without it reads so), each other value written and read back
+    /// (RON and JSON), a name a newer version wrote read as the default with
+    /// the rest kept, and merged with another window's as the docks' sizes
+    /// are.
+    /// 5.11's settings after the update (the owner's ruling of
+    /// 2026-12-01: opened out and hidden one state): as each was written
+    /// then (this writer's text for these fields is 5.11's), whether the
+    /// groups under the areas are hidden, and the height a double click on
+    /// the bar then gives. Opened out (not written) and hidden by the
+    /// double click come back hidden; fitted and dragged, shown as they
+    /// were.
     #[test]
-    fn areas_height_omits_fit_reads_back_and_merges() {
+    fn the_areas_settings_of_5_11_read_after_the_update() {
+        let cases = [
+            ("", true, AreasHeight::Fit),
+            ("areas_alone:true,", true, AreasHeight::Fit),
+            ("areas_height:Fit,", false, AreasHeight::Fit),
+            ("areas_height:Fit,areas_alone:true,", true, AreasHeight::Fit),
+            ("areas_height:Rows(12),", false, AreasHeight::Rows(12)),
+            ("areas_height:Rows(12),areas_alone:true,", true, AreasHeight::Rows(12)),
+        ];
+        for (fields, hidden, back) in cases {
+            let text = Settings::default().saved_text().replacen('(', &format!("({fields}"), 1);
+            let (mut read, unread) = Settings::read_fields(&text).unwrap();
+            assert!(unread.is_empty(), "{fields}: {unread:?}");
+            assert_eq!(read.areas_hidden(), hidden, "{fields}");
+            // (Written back as read: nothing rewritten on reading.)
+            for field in fields.split(',').filter(|f| !f.is_empty()) {
+                assert!(read.saved_text().contains(field), "{fields}: {}", read.saved_text());
+            }
+            read.set_areas_hidden(!hidden);
+            read.set_areas_hidden(false);
+            assert!(!read.areas_hidden(), "{fields}");
+            assert_eq!(read.areas_height, back, "{fields}: shown again");
+        }
+    }
+
+    #[test]
+    fn areas_height_omits_the_default_reads_back_and_merges() {
         let started = Settings::default();
         assert!(!started.saved_text().contains("areas_height"), "{}", started.saved_text());
-        for height in [AreasHeight::Rows(23), AreasHeight::Open] {
+        assert_eq!(started.areas_height, AreasHeight::Open);
+        for height in [AreasHeight::Rows(23), AreasHeight::Fit] {
             let s = Settings { areas_height: height, ..Default::default() };
             let text = s.saved_text();
             assert!(text.contains("areas_height:"), "{text}");
@@ -3156,9 +3222,9 @@ mod tests {
             1,
         );
         let (read, unread) = Settings::read_fields(&newer).unwrap();
-        assert!(read.light_theme && read.areas_height == AreasHeight::Fit, "{newer}");
+        assert!(read.light_theme && read.areas_height == AreasHeight::Open, "{newer}");
         assert!(unread.is_empty(), "{unread:?}");
-        // Another untouched window takes theirs; their Fit (not written)
+        // Another untouched window takes theirs; their Open (not written)
         // is kept over this window's unchanged height; this window's own
         // wins.
         let theirs = Settings { areas_height: AreasHeight::Rows(9), ..started.clone() };
@@ -3167,11 +3233,11 @@ mod tests {
         assert_eq!(merged.areas_height, AreasHeight::Rows(9));
         let merged: Settings =
             ron::from_str(&theirs.saved_over(&theirs, &started.saved_text())).unwrap();
-        assert_eq!(merged.areas_height, AreasHeight::Fit);
-        let mine = Settings { areas_height: AreasHeight::Open, ..started.clone() };
+        assert_eq!(merged.areas_height, AreasHeight::Open);
+        let mine = Settings { areas_height: AreasHeight::Fit, ..started.clone() };
         let merged: Settings =
             ron::from_str(&mine.saved_over(&started, &theirs.saved_text())).unwrap();
-        assert_eq!(merged.areas_height, AreasHeight::Open);
+        assert_eq!(merged.areas_height, AreasHeight::Fit);
     }
 
     /// The body armor is shown on: not written while a human's (files stay

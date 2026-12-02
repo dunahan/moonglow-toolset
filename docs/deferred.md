@@ -3,7 +3,7 @@ type: Backlog
 title: 'Deferred: what was left out, for a decision later'
 description: What finished work left undone or unchecked, filed by area of the program (an entry's last words say which report, issue or review it came from), each awaiting a verdict - fix, add or drop; what is settled by decision or design is gathered at the end.
 tags: [backlog, deferred, after-parity]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-11-30T08:03:55Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-02T10:21:37Z }
 ---
 
 # Deferred: what was left out, for a decision later
@@ -59,6 +59,26 @@ Size: S (an hour or two), M (a day or so), L (several days).
   (its bytecode is the built-in compiler's, byte for byte). (S) (waits
   on a copy of nwnsc: none is on the development machine) (from
   builders' reports after 1.14.1)
+
+- **`steps_by_the_engine`'s walker `miss` answered otherwise once**
+  (`engine_walk_query.rs`): seen once in 117 runs, cause not shown. On
+  2026-11-30, in a whole suite on 3de409fa at a load of about 15, it
+  ended at (57.600, 24.900), where the other 116 ended at (57.400,
+  26.000) and the test's bound is 26; by its log it went there from its
+  first half second and stood there to the end, the other walkers as
+  always. Run again with the same test binary: 10 alone, 24 with 48 busy
+  loops (load about 60), 80 as 16 servers at once, and the whole engine
+  group twice; none failed. Found alike in the failed run: the module
+  byte for byte, the compiled script and the walkmesh; its ticks were
+  normal. So load and many servers at once did not bring it out, and what
+  the server was given did not differ. A walker's failure now prints its
+  path with x and y, and the server's log is kept beside the scratch
+  folder, its path printed. **At the next failure**, before any run of the
+  test empties the folder: copy `engine_walk_query_steps` whole (the
+  module, the probe, the `.wok`, `user/`) and the kept log, and note the
+  commit, the load and what else ran. No limit or assertion was changed.
+  Deferred: waiting on a second failure, as there is nothing left to tell
+  its causes apart by.
 
 ## nasher projects
 
@@ -328,22 +348,6 @@ Nothing open.
     under the cut. What is left of the gap: 2.9 ms seen whole (15.9
     against 12.95, the calmest pair) and 6.5 turned (23.85 against 17.3).
     Kept open (the owner's word, 2026-11-29). (M)
-- **The engine's choice of program (M4 of [the shaders
-  proposal](shaders-proposal.md)):** what M4 left to read in the
-  client. (from M4, 2026-10-21) (Static geometry's buckets are drawn as
-  the client's since 2026-11-02: a tile's or a static placeable's meshes
-  naming the same textures take the first one's alpha and `NO_DISCARD`,
-  [the findings](findings.md), "Static geometry is drawn in buckets";
-  two static placeables of one texture keep each model's apart in the
-  client too, as Moonglow does: `batch8d_bucket_models`, 2026-11-25.)
-  - Moonglow's own shader in the builders' areas (TDoD's 690 DXT1
-    textures with transparent texels black, its 21 materials naming maps
-    without a render hint): to be answered by cards of ours in a client
-    run, the builders' areas left out (the owner's word, 2026-11-29;
-    `tdod.mod` here holds three staging areas). (A DDS with the rippling
-    procedure is drawn flat gray as the client draws it since 2026-11-02:
-    [findings](findings.md), "A DDS with a rippling procedure loses its
-    picture".) (S)
 - **See-through meshes** are drawn in two parts: what is nearly opaque
   of them (alpha from 0.95) with the depth written, then the rest over
   everything solid, back to front, writing none. (A builder's report:
@@ -386,9 +390,10 @@ Nothing open.
   "See-through meshes of every kind go in one list"; made from 72 pairs,
   computed 24 + 24 + 24; of 13 predicted from it 11 were right and it
   was changed for the two others, so the final rule has had no fresh
-  test; only test cards of ours were read): a soft texture's soft part
+  test until 2026-12-01's, the findings; only test cards of ours were read): a soft texture's soft part
   and a mesh of `alpha` under 1 alike, static ones by their means (a
-  bitmap naming an MTR of mean 1), then the dynamic objects by their
+  bitmap naming an MTR by the mean of its own name's image, 1 without
+  one), then the dynamic objects by their
   origins, an object's meshes in its model's order with those of
   `transparencyhint` after the others, more than 16 of those in
   libstdc++'s `std::sort` order (textures of one mean among the static
@@ -398,74 +403,230 @@ Nothing open.
   On macOS the solid part's discarded fragments wrote their depth (the
   plant's edge hid the ground again) until the shader stopped at each
   discard: seen and mended on the CI's Mac, a virtual one. (S)
+- **A static MTR mesh's mean, the cases no run covers** (`see_through_fresh`
+  and `see_through_mtr`, 2026-12-01; [the findings](findings.md),
+  "See-through meshes of every kind go in one list"): the mesh goes by the
+  mean of the image of its bitmap's own name, as the client's. Not seen in
+  the client: a TXI's `alphamean`, an own image of TGA, PLT or DXT1,
+  shiny water (`iwd01_water01`, of its own kind), a renamed bitmap,
+  `materialname` and a dynamic holder.
+  Waiting on a client run. (S)
+- **A dynamic see-through mesh and static water, unsettled**
+  (`see_through_fresh`, test 11): neither rule came out by the test's own
+  measure, which the area's fog breaks in Moonglow's picture too
+  (`see_through_fresh_fog`). A run of the same scene with the fog off would
+  read it by the measure; it waits on a word. (S)
 - **Static water and a static card** (`batch10_static_against_soft`,
-  pairs 16 and 17, Shaders off): not readable by color; the pictures show
-  the order differs (looked at, crop kept). None of the water's color is
-  in Moonglow's picture, the water being a dark card: the red card before
-  it is seen blended over it, and the one behind it is not seen through
-  it, where the client shows the red drawn first in both. With the
-  Shaders on both agree. It differs at b78c80d6, e9f82cbb and develop's
-  e89c9cd0, whose Shaders-off picture of the set is the same file (byte
-  for byte in the six runs, two a commit). Why the card is dark is INFERRED (Moonglow's own
-  water, drawn by its own shader). The client's picture is
-  `client.png` of the reading `batch10_static_s` (retail, not in the
-  repository, like the crop; its sha256
+  pair 17, Shaders off): the red card behind the water is not seen through
+  it, where the client shows it: Moonglow's own water is opaque, whatever
+  the order (drawn before it or after, the pixels are the same). To be
+  fixed by the owner's word (2026-11-30), separately: still open. The test
+  holds the pair by name and fails when it reads as the client's, which
+  it can't while the water is neither green nor see-through (the patched
+  `fswater` is the Shaders on's). Pair 16, the card before the water, is
+  fixed (2026-11-30): water with the hint goes after the see-through
+  meshes ([the findings](findings.md), "See-through meshes of every kind
+  go in one list"). The client's picture is `client.png` of the reading
+  `batch10_static_s` (retail, not in the repository; its sha256
   7f42c56163b92d8ac80aacd433c969c3eea318a0c38998b0d20bfaaa3b669f1d).
-  The tests hold the two by name and fail when one is gone. Deferred
-  because what it needs goes beyond the audit that found it: to be fixed
-  after Phase 1 (the owner's word, 2026-11-29). (the client pictures'
-  audit, 2026-11-29) (S)
+  No game picture holds water of mesh `alpha` under 1: a client
+  run's card for it would be a soft card behind and before static water
+  of mesh `alpha` 0.7 (no design for client runs on see-through meshes is
+  in the repository to name it in). (the client pictures' audit,
+  2026-11-29) (S)
 - **Custom creatures from the Vault and CEP** (a builder's report,
   [issue 3](https://github.com/jadzziaa/moonglow-toolset/issues/3)),
-  fixed against the content itself but none of it compared with the
-  client: a supermodel's position keys scaled by `setanimationscale`
-  (taken as the size against the model whose animation is played); a
-  body part drawn only where the base has its node; a bitmap name over 16 characters
-  cut to 16; a blank line among ASCII skin weights read as a vertex
-  without any (its faces not drawn since 2026-10-29, as the game draws
-  none of a vertex no bone weighs), and since 2026-10-30 as spacing only
-  in a list that has all its rows without it. The reporter's "stopped
+  fixed against the content itself. Two of its four rules are settled in
+  the client: a supermodel's animation scaled by `setanimationscale`
+  plays at the product of each link's scale but the owner's (since
+  2026-11-02; `batch6_supermodel_chain`, [the findings](findings.md),
+  "An animation played through a chain of supermodels is scaled by each
+  link"), and a bitmap name over 16 characters is cut to 16 for its
+  TGA (`placeables_look`: a `bitmap` of 20 characters drawn with the TGA
+  of its first 16; [the log](log.md), the entry "Compile Models and
+  `mg pack --compile-models` compile a mesh of more than 21,845
+  faces..."). A third, the blank lines among ASCII skin weights, is
+  settled by the client and read as it reads them
+  ([the findings](findings.md#blank-lines-among-a-text-skins-weights)).
+  A body part drawn only where the base has its node (`mg_preview`'s
+  `Composed`, `hangs`) is the client's too (2026-12-01,
+  [the findings](findings.md#custom-creatures-rules-read-in-the-client-2026-12-01)).
+  The reporter's "stopped
   animating" (Mindwitness) wasn't seen as such: here it animated, with
-  its skin torn by the shifted weights. An animation through a chain
-  of scaled supermodels plays at each link's scale but the owner's, as
-  the client's (since 2026-11-02; [the findings](findings.md), "An
-  animation played through a chain of supermodels is scaled by each
-  link"). A mesh with `bitmap NULL` drawn in the part's own PLT is the
-  client's (2026-11-10, `part_textures_look`, row F). Waiting: the model
-  viewer's own check of names over 16 characters (the Moonglow Viewer
-  session's); and the three rules above never compared with the client
-  (a client run). The Mindwitness's pose is dropped (the owner's word,
-  2026-11-29). (S)
+  its skin torn by the shifted weights. A mesh with `bitmap NULL` drawn
+  in the part's own PLT is the client's (2026-11-10,
+  `part_textures_look`, row F). Waiting: the model viewer's own check of
+  names over 16 characters (the Moonglow Viewer session's). The Mindwitness's
+  pose is dropped (the owner's word, 2026-11-29). (S)
 
-- **With the game's shaders, pictures of some areas differ from renderer
-  to renderer:** unexplained, no cause claimed. Measured on one machine
-  (Radeon RX 9070 XT, RADV, Mesa 26.3.1, 2026-11-30), Prelude's and
-  Chapter 1's 118 areas, two cameras, day and night, fog off and on, 1, 4
-  and 8 samples, 640 by 400, in the unchanged build and also under
-  `RADV_DEBUG=nohiz`: one scene drawn by four renderers of one process
-  gives pictures that differ between them in 22 areas of that run
-  (`estate`, `hodge_estate`, `map_m1q4a`, `b`, `c`, `e`, `g`, `h`, `i`,
+- **With the game's shaders, pictures of some areas differ from renderer to
+  renderer:** unexplained when filed; a cause since shown for what was drawn,
+  below. Measured on one machine (Radeon RX 9070 XT, RADV, Mesa 26.3.1,
+  2026-11-30), Prelude's and Chapter 1's 118 areas, two cameras, day and
+  night, fog off and on, 1, 4 and 8 samples, 640 by 400, in the unchanged
+  build and also under `RADV_DEBUG=nohiz`: one scene drawn by four renderers
+  of one process gives pictures that differ between them in 22 areas of that
+  run (`estate`, `hodge_estate`, `map_m1q4a`, `b`, `c`, `e`, `g`, `h`, `i`,
   `j`, `l` and `o`, `mapm1q2h2`, `prisonfourthflr`, `prisonmainfloor`,
   `prisonsecondflr`, `prisonthirdfloor`, `thepeninsula`, `thoms`,
-  `townhouse1`, `warehouse`, `zoo`), more at 4 and 8 samples than at 1;
-  other areas (`map_m1q4d`, `f`, `m` and `n`, `siril`) did between
-  processes in a first run and not in this one, so an area can vary
-  unseen. It is seen with a sky and without one. Between two
-  processes of the unchanged build, 308 of 5,448 settings differ, by at
-  most 37 pixels and a step of 42. One scene and several renderers are
-  enough to see it; whether building the scene adds to it is not
-  measured. With Shaders off and `nohiz` none of 11,769 differed. After the
-  sky's fix (the [log](log.md), 2026-11-30), in the normal mode, the
+  `townhouse1`, `warehouse`, `zoo`), more at 4 and 8 samples than at 1; other
+  areas (`map_m1q4d`, `f`, `m` and `n`, `siril`) did between processes in a
+  first run and not in this one, so an area can vary unseen. It is seen with a
+  sky and without one. Between two processes of the unchanged build, 308 of
+  5,448 settings differ, by at most 37 pixels and a step of 42. One scene and
+  several renderers are enough to see it; whether building the scene adds to
+  it is not measured. With Shaders off and `nohiz` none of 11,769 differed.
+  After the sky's fix (the [log](log.md), 2026-11-30), in the normal mode, the
   pictures that are off the one of `nohiz` in settings where that is one
-  picture are 54 and 8 of the two draws of each setting (241 to 271
-  before); those outside the 22 areas, 12 and 0, are in `map_m1q4m` and
-  `map_m1q4f`. Deferred because the fix it was seen beside is another
-  fault, and finding its cause is work of its own. (M, the sky's fix,
-  November 2026)
+  picture are 54 and 8 of the two draws of each setting (241 to 271 before);
+  those outside the 22 areas, 12 and 0, are in `map_m1q4m` and `map_m1q4f`.
+  **After the order of draws** (the [log](log.md), 2026-11-30): the game's
+  solid draws were sorted by pipeline ids and materials' places, which differ
+  from renderer to renderer, so of two surfaces in one place the winner did.
+  Sorted by content, six renderers of each of three processes draw one picture
+  in all 1,848 settings of 40 areas under `nohiz` (the old order: 430 differ,
+  in 27 areas). What stays: the 39 pictures after an area of many lights ("The
+  lights' shadow maps stay small", in this list); the 78 other areas,
+  Moonglow's other draws and the normal mode without `nohiz` were not drawn
+  anew. Open for those. Deferred because the fix it was seen beside is another
+  fault, and finding its cause is work of its own. (M, the sky's fix, November
+  2026)
+- **The lights' shadow maps stay small after an area of many:** their atlas
+  (`LightMaps::hold`, shadow.rs) is made larger where a frame needs more maps
+  and never smaller, whatever is drawn after; past 64 maps its tiles are 256
+  texels, not 512. So a renderer that drew an area of many maps (`m0q1b`, 106)
+  draws a small area's light shadows coarser than a fresh one does. Measured
+  on one machine (Radeon RX 9070 XT, RADV, 2026-11-30, `RADV_DEBUG=nohiz`, the
+  game's shaders, 40 areas of Prelude and Chapter 1, 1,848 settings): 39
+  pictures of `prisonmainfloor`, `prisonsecondflr` and `prisonthirdfloor`
+  differ between a renderer that drew the Prelude first and one made new at
+  Chapter 1, by 4 to 79 pixels and a step of 7 at most; with the atlas laid
+  out for exactly the maps asked (a scratch program) none does. Changing the
+  atlas between frames that differ in their maps (day and night) would make
+  it, and draw every tile, again, so a fix needs slack, and it changes
+  pictures. *Design, not built* (S, about 30 lines in `hold` and a test): the
+  layout grows at once as now, and shrinks to `atlas_layout` of the most maps
+  asked in the last 120 frames of that renderer, where that is a smaller one
+  for all of them. A view that goes between day and night within that time
+  keeps the larger. It costs one new atlas and every tile drawn again in the
+  frame it shrinks, and for those 120 frames the pictures are the coarser ones
+  still (a screenshot taken at once differs from a fresh renderer's, as now);
+  a frame's picture drawn after it must be asked for, or a still view keeps
+  the coarse one. Less memory is held after: 2,048 texels square for 4,096.
+  Deferred because it goes beyond what was asked (the order of draws) and
+  changes pictures, which is the owner's to decide. (S, the draw order,
+  November 2026; meant for 5.11.0)
+
+- **The client tests' reference camera is fitted with too wide a view.**
+  `client_render.rs`'s `FIT_*` are `Camera::GAME_FOV` (48 degrees) and
+  `GAME_ENTRY` (19 m, 50 degrees from straight down, 1.25 m up), and
+  `TURNED_*` is `GAME_SCRIPTED_12_45` (11 m, 44 degrees). A script's camera is
+  drawn at 45 degrees ([findings](findings.md#the-skyboxs-height-and-a-scripts-camera));
+  the entry view of 2026-11-30's client run agrees with 20 m and 45 degrees,
+  pitch and focus as they are (18 places within 0.8 px, mean 0.2; the fitted
+  camera: mean 6.4, at most 11.6 px, at 1024 x 768). The error is near 0 at
+  the middle and grows to the edges and the far rows. Moonglow's picture and
+  the judge take the same camera, so they can't show it. Seen before and put
+  down to the fitted camera: `batch8d_soft_foot_depths` (the client's
+  particle 23.10 m from the eye, Moonglow's 22.10), `batch9_soft_edge_levels`
+  (a shift measured by hand).
+  - What rests on it, by reading the uses (5 places read again by a second
+    reader; the tests' other parts not read whole): 138 tests in 28 files of
+    `client_render`, all run by hand. 18 files name the fitted field of view,
+    distance or pitch themselves (`sky_fog.rs`, the nineteenth that names a
+    `FIT_*`, takes the focus height alone and 45 degrees); 10 reach it through
+    a helper. 48 tests in 16 files judge by position (points projected,
+    places chosen by it, or fitted), 25 of them with an assert on it, 90
+    compare a picture (about 76 only print a difference). 31 assert. 108
+    take the fitted distance or pitch, 30 the field of view alone with a
+    distance and pitch of their own (`close_camera`: 0.92 of the script's
+    distance). Cameras of their own at 48, in `heads.rs`, `upright.rs`,
+    `batch8d.rs` (`batch8d_phenotype_15_parts`), `batch10.rs`
+    (`batch10_held_skin`) and `part_textures.rs`, are beside this.
+  - What each needs: the constants fitted again at 45 (the entry view 20 m,
+    50 degrees; `SetCameraFacing(f, 12, 45)` as asked), then every test above
+    run on pictures kept before (`MG_CLIENT_PICTURES`, `MG_CLIENT_CAPTURED`),
+    redrawn and judged anew, no client, against what it said before; a test
+    whose verdict or figure changes is told by itself (a bound made for the
+    old camera isn't moved to fit). Some 22 need the client
+    (`animated_objects.rs` 10, `transition_outlines.rs` 10 (the pointer's
+    places), `batch7_fountain_phase`, and some of `batch4.rs`'s shots), and
+    `moonglow_light_shadows` needs none. Of the kept folders, which are
+    still there was not looked at.
+  - Size: the constants a line each; the judging anew is a piece for itself
+    (28 files; days of looking, estimated). A test or two at a time is possible,
+    the judge and Moonglow's picture of a test changing together.
+  - Until then a client design compares its camera with
+    [findings](findings.md#the-skyboxs-height-and-a-scripts-camera) before it
+    is hashed, and shows its judge failing on a picture taken by another
+    camera.
+
+  Deferred as going beyond what was asked (a custom creature's card test,
+  whose run the camera made void; no card was read from it). (November 2026)
+
+- **The player's race sets the height its camera looks at.** Moonglow's views
+  and the client tests take 1.25 m over the feet (`Camera::GAME_FOCUS`), the
+  first pregenerated character's, an elf's; a human's is about 0.25 higher, a
+  dwarf's 0.25 lower ([findings](findings.md#the-skyboxs-height-and-a-scripts-camera)).
+  Deferred as going beyond what was asked: no view of Moonglow's has a player,
+  and it stands with the fitted camera's own entry above. (December 2026)
+
+- **The scene is resolved twice in a frame that copies the framebuffer.** The
+  pass is ended, the copy made and the pass begun again, and both ends pass
+  the resolve target (`renderer.rs`'s `scene_pass`, `copy_framebuffer`). Read
+  in the code; nothing seen reads the resolved picture between. To be checked
+  first (every user of the target), then timed. Deferred as going beyond what
+  was asked (the cost of Moonglow's own shiny water). The work on that water
+  stopped: see "Moonglow's own water, made cheaper: stopped" below. (December 2026)
+
+- **A stock tile's buckets at night: which alpha a keyed mesh takes.**
+  - The day is settled. The client keeps Moonglow's order (A1): each tile model's
+    meshes of one texture take its first mesh's alpha. Design 5's run read it on
+    2026-12-02 ([findings](findings.md#stock-tiles-buckets-in-an-area-by-day)), and
+    that half of the question is closed.
+  - The night is open. When a tile's night animation keys a mesh's alpha, the mesh
+    might keep its bucket (B1, Moonglow's), take its own animated alpha (B0), or
+    take the file's alpha (B2; B3 is the animation not played). This is not read.
+  - The run had one spot, the only place the occlusion search allowed: the player
+    at (13, 12), `tcm02_c04_21` at tile 0, `tcm02_f07_04` at 6. Its telling tiles
+    kept only 507 and 520 px at the least, against the 400 a pair is decided on.
+  - At that spot the run failed its doctored control. In B2's doctored picture,
+    `c04_21`'s B1/B2 pair had 51 of 507 px unlike the winner (10.06 %). In B1's,
+    the third tile had 465 of 4,493 px unlike B1 (10.35 %). The judge allows 10 %,
+    and that limit stays as chosen.
+  - Waiting on a design of its own for the night. (M, the tile run, December 2026)
+
+- **Moonglow's own water, made cheaper: stopped.**
+  - The work was in two steps: first WGSL override constants `CLEAR` and `LINEAR`,
+    then a Clear for each effect.
+  - The owner stopped it after two timings came out void by the clock rule.
+  - The branch own-water-merge (9bc588ce) and the figures are kept outside the
+    repository.
+  - Stopped by the owner, 2026-12-02. (December 2026)
 
 ## Models and textures
 
-Nothing open.
+- **A skin's vertex that no bone weighs, in a face.** Moonglow draws the face
+  without the vertex's weight (a custom creature's rule). A card of it was
+  drawn in the client on 2026-12-01 and not judged: by calculation its
+  triangle is 302 px there, outside the limits set before (180 to 300), and
+  no limit was made anew. The reading stands unproved and unrefuted. Waiting
+  on a client run: limits for that camera, fixed before any picture, or a
+  card with more room between the three readings. (December 2026)
+
+- **A material's parameters without a render hint:** Moonglow keeps an
+  MTR's parameters (Specularity, Roughness, Metallicness and the rest)
+  when it clears the maps of a mesh with no render hint: `Renderer::slots`
+  in `mg-render`'s `renderer.rs` reads them at lines 2621 to 2627 at this
+  tip and clears the map names after, about lines 2676 to 2682. Whether
+  the client's `fslit` takes them is not compared. Waiting on a client
+  run: cards of ours with a material of parameters alone and no hint,
+  beside Moonglow's, need the game client. (S)
+
+- **The own image of a texture whose MTR names another image is decoded
+  beside it** (`own_image_mean` in `mg-render`'s `renderer.rs`, for the
+  mean a static mesh goes by; READ, not measured): load, not frame;
+  measured when something says it costs. (S, December 2026)
 
 ## The main window and its panes
 
@@ -685,6 +846,29 @@ contribution itself states as not done or not checked.
   CSV export begin with one, so that Excel reads its accents (other
   readers then see the mark)? Asked. (S) (the review of November 2026,
   V5)
+- **A cap of a layer's meshes** (plugin API 0.12): what the caps count
+  (entries, models, triangles) is not what costs. RUN, 2026-11-30 (one
+  machine, 3440 by 1400, a view turned each frame): 250 tiles add 1.32
+  ms of the CPU's frame with 82,250 triangles, 116 dragons 2.77 ms with
+  249,748: 5 to 6 microseconds a tile, 24 to 27 a dragon; the GPU passed
+  every step (+1.45 ms at 1,997,984 triangles). INFERRED from the code:
+  the cost is of each mesh, and more of a skinned one, which is not
+  instanced. At the caps area026 and area092 keep the 144 frames a second
+  (INFERRED sums: at most 4.5 and 5.6 ms of 6.94); the densest area with
+  the Shaders on is at or over it, turning over at 7.5 ms and up (6.2 to
+  6.7 without a layer). A cap in meshes needs a run of its own for its
+  number, and cheaper meshes the renderer's draw list: beyond what was
+  asked. (M)
+- **A layer's instances kept between frames** (plugin API 0.12): made
+  anew each frame drawn (READ): `Drawn::placed`, then
+  `AreaScene::placed_models`, which copies the node matrices for every
+  entry of a model with an idle. INFERRED, not profiled: 0.5 to 1.5 of a
+  tile's 5.3 to 6.4 microseconds, 1 to 2 of a dragon's 24 to 27; keeping
+  them would gain 10 to 25 % for the tile and under 10 % for the dragon,
+  no step of the caps. They change with the lists and Show, the load
+  order, the area's model, an object as dragged and whether creatures
+  cast shadows; not with the time, the selection or the lights. Beyond
+  what was asked. (S)
 - **Twine and the `moonglow` object:** a conversation through Twine
   keeps its end scripts, delays and zoom in a `moonglow` object of the
   story's `StoryData` (the review's V7); whether Twine itself keeps that

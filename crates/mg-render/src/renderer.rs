@@ -201,10 +201,14 @@ struct TextureEntry {
     /// Its alpha mean as the client takes it ([`client_alpha_mean`]):
     /// tiles' and static placeables' see-through meshes are drawn by it.
     alpha_mean: f32,
+    /// The alpha mean of the image of its own name, where an MTR has that
+    /// name too ([`own_image_mean`]); 1 without such an image or MTR.
+    own_mean: f32,
     blending: Blending,
     env: Option<String>,
     decal: bool,
     clamp: (bool, bool),
+    filtering: Filtering,
     /// A cube map (six faces).
     cube: bool,
     /// It ripples (the game's water): how far, and how fast.
@@ -269,9 +273,57 @@ struct Effect {
 /// names.
 const EFFECT_SHADERS: [&str; 2] = ["vertexalpha", "mzlm"];
 
+/// How a texture is sampled, by its image's TXI (read from the client,
+/// `client_render`'s `filter_run`, 2026-12-01: an MTR's own TXI says
+/// nothing of it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) enum Filtering {
+    /// Linear, between levels too, with anisotropy.
+    #[default]
+    Linear,
+    /// `filter 0`: the nearest texel, near and far, of the nearest level
+    /// (its levels are kept unless `mipmap 0` is there too).
+    Nearest,
+    /// `mipmap 0` alone: linear near, the nearest texel far (of the one
+    /// level it has).
+    NearestFar,
+}
+
+impl Filtering {
+    fn of(txi: &mg_image::txi::Txi) -> Filtering {
+        match (txi.filter(), txi.mipmap()) {
+            (false, _) => Filtering::Nearest,
+            (true, false) => Filtering::NearestFar,
+            (true, true) => Filtering::Linear,
+        }
+    }
+}
+
+/// A material's sampler: clamping, and how it filters.
+type Sampling = ((bool, bool), Filtering);
+
 /// A material bind group's key: the slots' textures, the environment map,
-/// clamping.
-type MaterialKey = ([Option<String>; SLOTS], String, (bool, bool));
+/// its sampler (the first texture's).
+type MaterialKey = ([Option<String>; SLOTS], String, Sampling);
+
+/// A material's content, for the order its draws are drawn in: its slots'
+/// names (a number 0 for a slot of none, else 1 and the name), its
+/// environment map and its sampler.
+pub(crate) fn material_content(key: &MaterialKey) -> u64 {
+    let names = key.0.iter().fold(crate::game::Content::new(), |c, name| match name {
+        None => c.number(0),
+        Some(n) => c.number(1).text(n),
+    });
+    let ((u, v), filtering) = key.2;
+    let content = names.text(&key.1).number(u.into()).number(v.into());
+    // (A linear one's is what it was before there were others: the order
+    // its draws are in stays.)
+    match filtering {
+        Filtering::Linear => content,
+        other => content.number(other as u64),
+    }
+    .value()
+}
 
 /// What a mesh's textures and MTR resolve to.
 #[derive(Debug, Clone, Default)]
@@ -541,11 +593,13 @@ struct Draw<'a> {
     /// made after the other see-through meshes, their soft parts too.
     late: bool,
     /// Moonglow's own shiny water (the Shaders switch off, or the game's
-    /// water off): solid, but drawn after the see-through meshes' soft
-    /// parts and the shadows, as the client draws its water, so that a soft
-    /// part in front of it hides it and it takes no shadow
-    /// (`soft::reading_soft_depth`, `shadows_on_see_through` in
-    /// `client_render`).
+    /// water off): solid, or with `transparencyhint` (most stock tiles')
+    /// or of mesh `alpha` under 1 (ttu01's: read of code alone),
+    /// but drawn after the see-through meshes' soft parts and the shadows,
+    /// as the client draws its water, so that a soft part in front of it
+    /// hides it and it takes no shadow (`soft::reading_soft_depth`,
+    /// `shadows_on_see_through`, `batch10_static_against_soft`'s pair 16 in
+    /// `client_render`). Both its parts, of an instance drawn whole.
     after_soft: bool,
     /// The depth alone of a mesh solid of its own in an instance drawn
     /// see-through, laid before the rest is drawn, by its own pipeline
@@ -560,12 +614,12 @@ const UNORDERED: u16 = u16::MAX;
 /// The order among themselves of the see-through meshes, as the client
 /// draws them in the pictures the rule was made from
 /// (`batch10_soft_kinds_in_a_model` and `batch10_static_against_soft` in
-/// `client_render.rs`, test cards only; no fresh test since, the findings'
+/// `client_render.rs`, test cards only; `see_through_fresh` since, the findings'
 /// "See-through meshes of every kind go in one list"): the meshes of
 /// mesh `alpha` under 1 (drawn in one part) and the soft parts of those of
 /// a see-through texture, in one list. A tile's or a static placeable's
-/// first (`Some`, its texture's alpha mean, 1 where its bitmap names an
-/// MTR: the client takes the bitmap's own texture, which has no picture),
+/// first (`Some`, its texture's alpha mean; where its bitmap names an
+/// MTR, the mean of the image of the bitmap's own name, 1 without one),
 /// by the mean, the highest first, whichever tile or placeable holds it
 /// and whatever kind of see-through it is; the client draws its static
 /// geometry's meshes by texture (`Scene::AddPartsToDrawBuckets` walks
@@ -792,6 +846,9 @@ pub struct Renderer {
     game_keys_pending: crate::game::Fast<GamePipelinesKey, crate::game::PipelineKey>,
     /// Each material's key, by its place among [`Renderer::groups`] (`None`: freed slot).
     material_keys: Vec<Option<MaterialKey>>,
+    /// Each one's content ([`material_content`]): the order its draws are
+    /// drawn in.
+    material_contents: Vec<u64>,
     /// Draws of one mesh are drawn as instances of one draw (on; off,
     /// each is drawn by itself, in the order they came in: to compare).
     pub instancing: bool,
@@ -875,7 +932,7 @@ pub struct Renderer {
     renames_made: u32,
     /// Instances' material values, numbered from 1 (0: none).
     value_sets: values::ValueSets,
-    samplers: HashMap<(bool, bool), wgpu::Sampler>,
+    samplers: HashMap<Sampling, wgpu::Sampler>,
     env_sampler: wgpu::Sampler,
     /// A frame's uniforms, bones, replaced vertices, particles, lights,
     /// batching and line scratch buffers: kept from frame to frame, for
@@ -1361,10 +1418,12 @@ fn load_texture(
                 alpha: false,
                 cut: false,
                 alpha_mean: 1.0,
+                own_mean: 1.0,
                 blending: txi.blending(),
                 env: None,
                 decal: false,
                 clamp: (true, true),
+                filtering: Filtering::Linear,
                 cube: true,
                 ripple: None,
                 water: false,
@@ -1382,7 +1441,34 @@ fn load_texture(
             texture_entry(gpu, name, gray, role, None).map(Arc::new)
         })
         .flatten();
-    texture_entry(gpu, name, t, role, lost)
+    let own_mean = own_image_mean(assets, name, palettes, &t);
+    Some(TextureEntry { own_mean, ..texture_entry(gpu, name, t, role, lost)? })
+}
+
+/// The alpha mean of the image of `name`'s own name where an MTR has that
+/// name too, 1 where there is none of either: what the client's static
+/// buckets put a mesh by whose bitmap names an MTR, in `client_render` on
+/// static cards with DDS images, the mean in the header, 2026-12-01
+/// (`see_through_fresh`: an image of 0.3 beside an MTR whose `texture0` has
+/// 0.9; `see_through_mtr`: an image of 0.7 whose MTR names it as its
+/// `texture0`, or none). `read` is what the name reads, its MTR followed:
+/// the image itself where the MTR names no other, else read apart.
+fn own_image_mean(
+    assets: &dyn Assets,
+    name: &str,
+    palettes: &crate::Palettes,
+    read: &crate::LoadedTexture,
+) -> f32 {
+    let (base, colors) = crate::assets::split_colors(name);
+    let mean = |t: &crate::LoadedTexture| client_alpha_mean(&t.texture, &t.txi, colors.is_some());
+    let Some(mtr) = assets.material(base) else { return 1.0 };
+    match &mtr.textures[0] {
+        Some(t) if !t.eq_ignore_ascii_case(base) => {
+            let own = assets.texture_kept(&crate::assets::plain_name(base), palettes);
+            own.as_ref().map_or(1.0, mean)
+        }
+        _ => mean(read),
+    }
 }
 
 /// The flat gray of a picture the rippling procedure loses
@@ -1436,6 +1522,7 @@ fn texture_entry(
         alpha,
         cut,
         alpha_mean,
+        own_mean: 1.0,
         gpu,
         blending: t.txi.blending(),
         // (Water reflects its `bumpyshinytexture`, as the game's shiny
@@ -1447,6 +1534,7 @@ fn texture_entry(
             .map(str::to_ascii_lowercase),
         decal: t.txi.decal(),
         clamp: t.txi.clamp(),
+        filtering: Filtering::of(&t.txi),
         ripple,
         water: t.txi.water(),
         lost,
@@ -2263,6 +2351,7 @@ impl Renderer {
             game_pipelines: Default::default(),
             game_keys_pending: Default::default(),
             material_keys: Vec::new(),
+            material_contents: Vec::new(),
             instancing: true,
             color_format,
             sample_count,
@@ -2356,6 +2445,7 @@ impl Renderer {
         self.kept.materials.clear();
         self.groups.clear();
         self.material_keys.clear();
+        self.material_contents.clear();
         self.free_materials.clear();
         self.game.clear();
         self.game_pipelines.clear();
@@ -2739,11 +2829,13 @@ impl Renderer {
         let at = if let Some(slot) = self.free_materials.pop() {
             self.groups[slot as usize] = Some(group);
             self.material_keys[slot as usize] = Some(key.clone());
+            self.material_contents[slot as usize] = material_content(key);
             slot
         } else {
             let at = self.groups.len() as u32;
             self.groups.push(Some(group));
             self.material_keys.push(Some(key.clone()));
+            self.material_contents.push(material_content(key));
             at
         };
         self.cache.materials.insert(key.clone(), at);
@@ -2937,9 +3029,9 @@ impl Renderer {
         }
         let tex = read[0].clone();
         let bound: [bool; SLOTS] = std::array::from_fn(|i| read[i].is_some());
-        let (blending, env, decal, clamp, has_alpha, cut) = match &tex {
-            Some(t) => (t.blending, t.env.clone(), t.decal, t.clamp, t.alpha, t.cut),
-            None => (Blending::Default, None, false, (false, false), false, false),
+        let (blending, env, decal, sampling, has_alpha, cut) = match &tex {
+            Some(t) => (t.blending, t.env.clone(), t.decal, (t.clamp, t.filtering), t.alpha, t.cut),
+            None => (Blending::Default, None, false, Sampling::default(), false, false),
         };
         // A cut-out by the TXI of the name the mesh binds: where its bitmap
         // names an MTR, the MTR's TXI (`name.txi` beside `name.mtr`), not
@@ -3004,8 +3096,11 @@ impl Renderer {
         let env = env.unwrap_or_else(area).to_ascii_lowercase();
         let env_cube =
             self.texture_read(gpu, assets, &env, Role::Picture).ok()?.is_some_and(|t| t.cube);
-        let key: MaterialKey =
-            (std::array::from_fn(|i| if bound[i] { names[i].clone() } else { None }), env, clamp);
+        let key: MaterialKey = (
+            std::array::from_fn(|i| if bound[i] { names[i].clone() } else { None }),
+            env,
+            sampling,
+        );
         let hint = slots.normal_variant;
         let water = tex.as_ref().is_some_and(|t| t.water);
         let water_env = water.then(|| area().to_ascii_lowercase());
@@ -3035,13 +3130,12 @@ impl Renderer {
             water: tex.as_ref().is_some_and(|t| t.water),
             has_alpha,
             // (Where its bitmap names an MTR, the client's static buckets
-            // take the bitmap's own texture, which has no picture: 1,
+            // take the image of the bitmap's own name, and 1 where there is
+            // none: `see_through_fresh`, `see_through_mtr` (2026-12-01),
             // `batch10_static_against_soft`.)
-            alpha_mean: if bitmap_names_mtr {
-                1.0
-            } else {
-                tex.as_ref().map_or(1.0, |t| t.alpha_mean)
-            },
+            alpha_mean: tex
+                .as_ref()
+                .map_or(1.0, |t| if bitmap_names_mtr { t.own_mean } else { t.alpha_mean }),
             reflects,
             // (An environment-mapped texture's alpha is its reflectivity.)
             cut: cut && !env_mapped,
@@ -3236,20 +3330,34 @@ impl Renderer {
         }
     }
 
-    fn sampler(&mut self, gpu: &Gpu, clamp: (bool, bool)) -> wgpu::Sampler {
+    fn sampler(&mut self, gpu: &Gpu, sampling: Sampling) -> wgpu::Sampler {
         self.samplers
-            .entry(clamp)
+            .entry(sampling)
             .or_insert_with(|| {
+                let (clamp, filtering) = sampling;
+                use wgpu::{FilterMode, MipmapFilterMode};
+                // (Anisotropy is refused unless all three are linear.)
+                let (mag_filter, min_filter, mipmap_filter, anisotropy_clamp) = match filtering {
+                    Filtering::Linear => {
+                        (FilterMode::Linear, FilterMode::Linear, MipmapFilterMode::Linear, 8)
+                    }
+                    Filtering::Nearest => {
+                        (FilterMode::Nearest, FilterMode::Nearest, MipmapFilterMode::Nearest, 1)
+                    }
+                    Filtering::NearestFar => {
+                        (FilterMode::Linear, FilterMode::Nearest, MipmapFilterMode::Nearest, 1)
+                    }
+                };
                 let mode =
                     |c| if c { wgpu::AddressMode::ClampToEdge } else { wgpu::AddressMode::Repeat };
                 gpu.device.create_sampler(&wgpu::SamplerDescriptor {
                     label: Some("texture"),
                     address_mode_u: mode(clamp.0),
                     address_mode_v: mode(clamp.1),
-                    mag_filter: wgpu::FilterMode::Linear,
-                    min_filter: wgpu::FilterMode::Linear,
-                    mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                    anisotropy_clamp: 8,
+                    mag_filter,
+                    min_filter,
+                    mipmap_filter,
+                    anisotropy_clamp,
                     ..Default::default()
                 })
             })
@@ -4044,14 +4152,21 @@ impl Renderer {
                         ],
                         light_index,
                     };
-                    // (Moonglow's own shiny water: after the soft parts.)
-                    let own_water = pass == Pass::Opaque && surface.water;
+                    // (Moonglow's own shiny water: after the soft parts, that
+                    // of mesh `alpha` under 1 too. Not a ghost's, which is
+                    // see-through among the others and lays its depth first.)
+                    let own_water = surface.water
+                        && (pass == Pass::Opaque || (pass == Pass::Blend && inst.opacity >= 1.0));
                     let draw = Draw {
                         pass,
                         twosided: slots.twosided,
                         depth: sort_depth,
                         hint: mat.transparency_hint,
-                        order: if pass == Pass::Blend && !ordered { UNORDERED } else { order },
+                        order: if own_water || (pass == Pass::Blend && !ordered) {
+                            UNORDERED
+                        } else {
+                            order
+                        },
                         nth: j as u16,
                         uniform: uniforms.len() as u32,
                         material: surface.material,
@@ -4100,7 +4215,7 @@ impl Renderer {
                             .push(DrawUniform { water: [far, fast, water, shaded], ..part(2.0) });
                         draws.push(Draw {
                             pass: Pass::Fringe,
-                            order,
+                            order: if own_water { UNORDERED } else { order },
                             uniform: draw.uniform + 1,
                             receives: false,
                             ..draw
@@ -4194,10 +4309,12 @@ impl Renderer {
             } else if d.after_soft {
                 // (Moonglow's own water: after every soft part of the
                 // rank, a dynamic one's too, whose keys keep under bit 56,
-                // then the farthest first.)
+                // its solid parts, then its soft ones, each the farthest
+                // first.)
                 let bits = d.depth.to_bits();
                 let ascending = if bits >> 31 == 1 { !bits } else { bits | 1 << 31 };
-                4 << 61 | 1 << 60 | 1 << 59 | u64::from(!ascending)
+                let soft = u64::from(d.pass == Pass::Fringe);
+                4 << 61 | 1 << 60 | 1 << 59 | soft << 32 | u64::from(!ascending)
             } else {
                 // (The depth's bits in `total_cmp`'s order, the farthest
                 // first.)
@@ -4226,6 +4343,7 @@ impl Renderer {
         let mut starts = std::mem::take(&mut self.starts);
         let mut order = std::mem::take(&mut self.order);
         std::thread::scope(|threads| {
+            let contents = &self.material_contents;
             // The game's solid draws by pipeline and material, each set once
             // for its draws (those after the framebuffer's copy last, those
             // the shadows fall on first): sorted beside, on a thread of their
@@ -4233,9 +4351,9 @@ impl Renderer {
             let solid = &mut game_draws;
             let rank = |d: &crate::game::GameDraw<'_>| (d.late, !d.receives);
             let sorting = if solid.len() >= SORT_APART {
-                Some(threads.spawn(move || crate::game::sort(solid, rank)))
+                Some(threads.spawn(move || crate::game::sort(solid, contents, rank)))
             } else {
-                crate::game::sort(solid, rank);
+                crate::game::sort(solid, contents, rank);
                 None
             };
             batcher.begin();
@@ -4480,12 +4598,13 @@ impl Renderer {
                 None => {
                     // (Its picture read as a particle's first, so that
                     // the material finds it kept as stored.)
-                    if let Some(t) = b.texture.as_deref() {
-                        self.texture(gpu, assets, t, Role::Particle);
-                    }
+                    let picture = b.texture.as_deref();
+                    let picture =
+                        picture.and_then(|t| self.texture(gpu, assets, t, Role::Particle));
+                    let filtering = picture.map_or(Filtering::Linear, |t| t.filtering);
                     let mut names: [Option<String>; SLOTS] = Default::default();
                     names[0] = b.texture.clone();
-                    let key: MaterialKey = (names, "chrome1".into(), (false, false));
+                    let key: MaterialKey = (names, "chrome1".into(), ((false, false), filtering));
                     let group = self.material_group(gpu, assets, &key);
                     self.cache.particle_materials.insert(b.texture.clone(), group);
                     group
@@ -5761,6 +5880,52 @@ mod tests {
             .to_vec();
         assert!(order.is_sorted_by(|a, b| a < b), "{order:?}");
         assert_eq!(see_through_order(false, Some(1.0)), super::UNORDERED);
+    }
+
+    /// The mean of the image of a name an MTR has too: that image's, read
+    /// without the MTR (a BioWare DDS's header, else a TXI's `alphamean`);
+    /// 1 without one, or without an MTR of the name; what the name reads
+    /// where the MTR names no other image.
+    #[test]
+    fn a_bitmap_s_own_image_s_mean_beside_its_mtr() {
+        use super::own_image_mean;
+        use crate::{Assets, LoadedTexture};
+        use mg_image::{mtr::Mtr, txi::Txi};
+        struct A(Option<&'static str>, bool);
+        fn loaded(mean: f32, header: Option<f32>) -> LoadedTexture {
+            let data = vec![9, 9, 9, 255];
+            let t = mg_image::Rgba { width: 1, height: 1, data }.into_texture(true);
+            LoadedTexture {
+                texture: mg_image::Texture { alpha_mean: header, ..t },
+                txi: Txi::parse(format!("alphamean {mean}").as_bytes()),
+            }
+        }
+        impl Assets for A {
+            fn texture(&self, name: &str) -> Option<LoadedTexture> {
+                // (The image: its header's mean, over its TXI's.)
+                (name == "m!" && self.1).then(|| loaded(0.2, Some(0.6)))
+            }
+            fn material(&self, name: &str) -> Option<Mtr> {
+                name.eq_ignore_ascii_case("m")
+                    .then(|| Mtr::parse(self.0?.as_bytes()).into())
+                    .flatten()
+            }
+        }
+        let read = loaded(0.9, None);
+        let mean = |a: A| own_image_mean(&a, "m", &crate::Palettes::default(), &read);
+        assert_eq!(mean(A(Some("texture0 skin\n"), true)), 0.6);
+        assert_eq!(mean(A(Some("texture0 skin\n"), false)), 1.0);
+        assert_eq!(mean(A(Some(""), true)), 0.9, "what it reads is its image");
+        assert_eq!(mean(A(Some("texture0 M\n"), true)), 0.9, "itself named");
+        let a = A(Some("texture0 m\n"), true);
+        let capital = own_image_mean(&a, "M", &crate::Palettes::default(), &read);
+        assert_eq!(capital, 0.9, "itself named, in capitals");
+        assert_eq!(mean(A(None, true)), 1.0, "no MTR");
+        // (In PLT colors, as our own rule takes it: the client was not seen.)
+        let colored = mg_image::plt::colored_name("m", [1; 10]);
+        let a = A(Some("texture0 skin\n"), true);
+        let mean = own_image_mean(&a, &colored, &crate::Palettes::default(), &read);
+        assert_eq!(mean, 0.5, "in colors");
     }
 
     /// The sky is around the camera at the ground's level (0 here: the

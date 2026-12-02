@@ -73,6 +73,8 @@ mod engine_nwnx;
 mod engine_nwsync_haks;
 #[path = "../engine_object_by_tag.rs"]
 mod engine_object_by_tag;
+#[path = "../engine_palette_rows.rs"]
+mod engine_palette_rows;
 #[path = "../engine_placeable_walkmesh.rs"]
 mod engine_placeable_walkmesh;
 #[path = "../engine_rename.rs"]
@@ -99,6 +101,8 @@ mod engine_static_placeables;
 mod engine_terrain;
 #[path = "../engine_test_start.rs"]
 mod engine_test_start;
+#[path = "../engine_tile_magic.rs"]
+mod engine_tile_magic;
 #[path = "../engine_tileset_holes.rs"]
 mod engine_tileset_holes;
 #[path = "../engine_tlk.rs"]
